@@ -92,10 +92,7 @@ pub enum DecapResult {
     /// Control packet processed (e.g., CookieReply); nothing to send.
     Done,
     /// Protocol reply written into `reply_buf[..len]` (HandshakeResponse, CookieReply, or key-confirmation keepalive).
-    SendReply {
-        peer_idx: Option<usize>,
-        len: usize,
-    },
+    SendReply { peer_idx: Option<usize>, len: usize },
 }
 
 /// Timer event emitted by [`Tunnel::poll_timers`].
@@ -277,8 +274,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             return Ok(EncapResult::NeedsHandshake { peer_idx });
         }
 
-        let wire_len =
-            session.encrypt_in_place(&mut self.crypto, buf, plaintext_len, now)?;
+        let wire_len = session.encrypt_in_place(&mut self.crypto, buf, plaintext_len, now)?;
         let needs_rekey = session.send_nonce >= REKEY_AFTER_MESSAGES
             || (session.is_initiator
                 && now.saturating_duration_since(session.created_at) >= REKEY_AFTER_TIME);
@@ -511,7 +507,11 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         })
     }
 
-    fn handle_cookie_reply(&mut self, buf: &[u8], now: Instant) -> Result<DecapResult, TunnelError> {
+    fn handle_cookie_reply(
+        &mut self,
+        buf: &[u8],
+        now: Instant,
+    ) -> Result<DecapResult, TunnelError> {
         let msg = CookieReply::from_bytes(buf)?;
         let receiver_index = msg.receiver_index.get();
 
@@ -526,7 +526,11 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         Ok(DecapResult::Done)
     }
 
-    fn handle_transport(&mut self, buf: &mut [u8], now: Instant) -> Result<DecapResult, TunnelError> {
+    fn handle_transport(
+        &mut self,
+        buf: &mut [u8],
+        now: Instant,
+    ) -> Result<DecapResult, TunnelError> {
         let hdr = TransportHeader::parse(buf)?;
         let receiver_index = hdr.receiver_index.get();
 
@@ -605,10 +609,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
 
     /// Returns the earliest future instant at which [`Self::poll_timers`] may fire.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.peers
-            .iter()
-            .filter_map(|p| p.next_deadline())
-            .min()
+        self.peers.iter().filter_map(|p| p.next_deadline()).min()
     }
 }
 
@@ -617,4 +618,1053 @@ enum SessionSlot {
     Current,
     Next,
     Previous,
+}
+
+#[cfg(all(test, feature = "software-crypto"))]
+mod tests {
+    use super::*;
+    use crate::crypto::SoftwareCrypto;
+    use crate::peer::PeerConfig;
+    use crate::routing::{AllowedIp, RoutingError};
+    use crate::session::SessionError;
+    use crate::time::Duration;
+    use crate::timers::{KEEPALIVE_TIMEOUT, REJECT_AFTER_TIME, REKEY_TIMEOUT};
+    use crate::wire::{MSG_COOKIE_REPLY, MSG_TRANSPORT_DATA, transport_packet_len};
+    use core::net::{Ipv4Addr, Ipv6Addr};
+
+    const PRIVATE_A: [u8; 32] = [0x11; 32];
+    const PRIVATE_B: [u8; 32] = [0x22; 32];
+    const PRIVATE_C: [u8; 32] = [0x33; 32];
+
+    struct StepRng(u64);
+
+    impl Random for StepRng {
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            for byte in dest.iter_mut() {
+                self.0 = self
+                    .0
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                *byte = (self.0 >> 33) as u8;
+            }
+        }
+    }
+
+    /// Always produces the sender index `1`, to exercise index-collision handling.
+    struct FixedIndexRng;
+
+    impl Random for FixedIndexRng {
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            for (i, byte) in dest.iter_mut().enumerate() {
+                *byte = if i % 4 == 0 { 1 } else { 0 };
+            }
+        }
+    }
+
+    fn t(secs: u64) -> Instant {
+        Instant::from_secs(secs)
+    }
+
+    fn tai(secs: u64, nanos: u32) -> Tai64n {
+        Tai64n::from_unix(secs, nanos)
+    }
+
+    fn all_ips() -> [AllowedIp; 2] {
+        [
+            AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0),
+            AllowedIp::v6(Ipv6Addr::UNSPECIFIED, 0),
+        ]
+    }
+
+    fn make_peer<'a>(
+        crypto: &mut SoftwareCrypto,
+        local_private: &SecretKey,
+        remote_private: &[u8; 32],
+        allowed_ips: &'a mut [AllowedIp],
+        persistent_keepalive: Option<Duration>,
+    ) -> Peer<'a, 4> {
+        let remote_public = PublicKey(crypto.public_key(remote_private));
+        Peer::new(
+            crypto,
+            local_private,
+            PeerConfig {
+                public_key: remote_public,
+                preshared_key: None,
+                allowed_ips: ManagedSlice::Borrowed(allowed_ips),
+                persistent_keepalive,
+            },
+        )
+        .unwrap()
+    }
+
+    fn write_ipv4(buf: &mut [u8], src: [u8; 4], dst: [u8; 4], payload: &[u8]) -> usize {
+        let total = 20 + payload.len();
+        assert!(buf.len() >= total);
+        buf[..total].fill(0);
+        buf[0] = 0x45;
+        buf[2..4].copy_from_slice(&(total as u16).to_be_bytes());
+        buf[8] = 64;
+        buf[9] = 17;
+        buf[12..16].copy_from_slice(&src);
+        buf[16..20].copy_from_slice(&dst);
+        buf[20..total].copy_from_slice(payload);
+        total
+    }
+
+    /// Runs initiate -> response -> key confirmation between two tunnels.
+    fn complete_handshake<const W: usize>(
+        tun_a: &mut Tunnel<'_, SoftwareCrypto, W>,
+        tun_b: &mut Tunnel<'_, SoftwareCrypto, W>,
+        rng_a: &mut impl Random,
+        rng_b: &mut impl Random,
+        now: Instant,
+        tai: Tai64n,
+    ) {
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, now, tai, rng_a, &mut init)
+            .unwrap();
+
+        let mut resp = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(&mut init, b"a", now, rng_b, &mut resp)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: Some(0),
+                len: HANDSHAKE_RESP_SIZE,
+            }
+        );
+
+        let mut confirm = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_a
+                .decapsulate_in_place(&mut resp, b"b", now, rng_a, &mut confirm)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: Some(0),
+                len: TRANSPORT_OVERHEAD,
+            }
+        );
+
+        let mut unused = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(
+                    &mut confirm[..TRANSPORT_OVERHEAD],
+                    b"a",
+                    now,
+                    rng_b,
+                    &mut unused
+                )
+                .unwrap(),
+            DecapResult::Keepalive { peer_idx: 0 }
+        );
+    }
+
+    #[test]
+    fn accessors_expose_keys_peers_and_routing() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let pub_a = PublicKey(crypto.public_key(&PRIVATE_A));
+        let mut allowed_0 = [AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 0), 8)];
+        let mut allowed_1 = [AllowedIp::v4(Ipv4Addr::new(10, 1, 0, 0), 16)];
+        let mut peers = [
+            make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_0, None),
+            make_peer(&mut crypto, &priv_a, &PRIVATE_C, &mut allowed_1, None),
+        ];
+
+        let mut tun: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers));
+
+        assert_eq!(tun.local_public_key(), pub_a);
+        assert_eq!(tun.peers().len(), 2);
+        assert_eq!(tun.peers_mut().len(), 2);
+        assert_eq!(
+            tun.peers()[1].public_key,
+            PublicKey(crypto.public_key(&PRIVATE_C))
+        );
+
+        // The longest matching prefix wins across peers.
+        assert_eq!(
+            tun.route_peer(IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3))),
+            Some(1)
+        );
+        assert_eq!(
+            tun.route_peer(IpAddr::V4(Ipv4Addr::new(10, 2, 0, 1))),
+            Some(0)
+        );
+        assert_eq!(tun.route_peer(IpAddr::V4(Ipv4Addr::new(11, 0, 0, 1))), None);
+
+        // The crypto backend is reachable for out-of-band operations.
+        assert_eq!(
+            tun.crypto_mut().public_key(&PRIVATE_C),
+            crypto.public_key(&PRIVATE_C)
+        );
+
+        // A tunnel with no sessions and no keepalives has no timers pending.
+        assert_eq!(tun.poll_timers(t(0)), None);
+        assert_eq!(tun.next_deadline(), None);
+    }
+
+    #[test]
+    fn transport_source_filtering_and_timer_reporting() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let mut allowed_a = all_ips();
+        // B only accepts traffic sourced from A's configured address.
+        let mut allowed_b = [AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 1), 32)];
+        let mut peers_a = [make_peer(
+            &mut crypto,
+            &priv_a,
+            &PRIVATE_B,
+            &mut allowed_a,
+            None,
+        )];
+        let mut peers_b = [make_peer(
+            &mut crypto,
+            &priv_b,
+            &PRIVATE_A,
+            &mut allowed_b,
+            None,
+        )];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut rng_a = StepRng(18);
+        let mut rng_b = StepRng(19);
+
+        complete_handshake(
+            &mut tun_a,
+            &mut tun_b,
+            &mut rng_a,
+            &mut rng_b,
+            t(10),
+            tai(1, 0),
+        );
+
+        let mut ip_buf = [0u8; 64];
+        let ip_len = write_ipv4(&mut ip_buf, [10, 0, 0, 1], [10, 0, 0, 2], b"ok");
+        let mut wire = [0u8; 128];
+        let EncapResult::SendPacket { len, .. } = tun_a
+            .encapsulate(&ip_buf[..ip_len], &mut wire, t(10))
+            .unwrap()
+        else {
+            panic!("expected an encrypted packet");
+        };
+        let mut reply = [0u8; HANDSHAKE_RESP_SIZE];
+        assert!(matches!(
+            tun_b
+                .decapsulate_in_place(&mut wire[..len], b"a", t(10), &mut rng_b, &mut reply)
+                .unwrap(),
+            DecapResult::InnerPacket { .. }
+        ));
+
+        // A spoofed inner source address is dropped after decryption.
+        let spoof_len = write_ipv4(&mut ip_buf, [10, 0, 0, 99], [10, 0, 0, 2], b"spoof");
+        let EncapResult::SendPacket { len, .. } = tun_a
+            .encapsulate(&ip_buf[..spoof_len], &mut wire, t(11))
+            .unwrap()
+        else {
+            panic!("expected an encrypted packet");
+        };
+        assert_eq!(
+            tun_b.decapsulate_in_place(&mut wire[..len], b"a", t(11), &mut rng_b, &mut reply),
+            Err(TunnelError::DisallowedSourceIp)
+        );
+
+        // A sent a key-confirmation keepalive and then data, hearing nothing back.
+        let dead_peer = t(11).saturating_add(Duration(KEEPALIVE_TIMEOUT.0 + REKEY_TIMEOUT.0));
+        assert_eq!(tun_a.next_deadline(), Some(dead_peer));
+        assert_eq!(
+            tun_a.poll_timers(
+                t(11).saturating_add(Duration(KEEPALIVE_TIMEOUT.0 + REKEY_TIMEOUT.0 - 1))
+            ),
+            None
+        );
+        assert_eq!(
+            tun_a.poll_timers(dead_peer),
+            Some(TunnelTimerEvent {
+                peer_idx: 0,
+                action: TimerAction::SendHandshakeInitiation,
+            })
+        );
+
+        // B received authenticated data, so it owes a passive keepalive.
+        assert_eq!(
+            tun_b.next_deadline(),
+            Some(t(10).saturating_add(KEEPALIVE_TIMEOUT))
+        );
+    }
+
+    #[test]
+    fn under_load_requests_a_cookie_for_initiations() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let mut allowed_a = all_ips();
+        let mut allowed_b = all_ips();
+        let mut peers_a = [make_peer(
+            &mut crypto,
+            &priv_a,
+            &PRIVATE_B,
+            &mut allowed_a,
+            None,
+        )];
+        let mut peers_b = [make_peer(
+            &mut crypto,
+            &priv_b,
+            &PRIVATE_A,
+            &mut allowed_b,
+            None,
+        )];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut rng_a = StepRng(20);
+        let mut rng_b = StepRng(21);
+        let now = t(10);
+
+        tun_b.set_under_load(true);
+
+        // Without a cookie, B answers with a CookieReply instead of a response.
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, now, tai(1, 0), &mut rng_a, &mut init)
+            .unwrap();
+        let mut cookie_reply = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(&mut init, b"a", now, &mut rng_b, &mut cookie_reply)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: None,
+                len: COOKIE_REPLY_SIZE,
+            }
+        );
+
+        // A stores the cookie, then retransmits with MAC2.
+        let mut unused = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_a
+                .decapsulate_in_place(
+                    &mut cookie_reply[..COOKIE_REPLY_SIZE],
+                    b"b",
+                    now,
+                    &mut rng_a,
+                    &mut unused,
+                )
+                .unwrap(),
+            DecapResult::Done
+        );
+
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, t(11), tai(2, 0), &mut rng_a, &mut init)
+            .unwrap();
+        assert!(
+            init[HANDSHAKE_INIT_SIZE - 16..].iter().any(|&b| b != 0),
+            "retransmitted initiation must carry a cookie MAC2"
+        );
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(&mut init, b"a", t(11), &mut rng_b, &mut unused)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: Some(0),
+                len: HANDSHAKE_RESP_SIZE,
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_peers_buffers_and_packets() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let mut allowed = [AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 2), 32)];
+        let mut peers = [make_peer(
+            &mut crypto,
+            &priv_a,
+            &PRIVATE_B,
+            &mut allowed,
+            None,
+        )];
+        let mut tun: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers));
+        let mut rng = StepRng(1);
+        let now = t(10);
+
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        assert_eq!(
+            tun.initiate_handshake(1, now, tai(1, 0), &mut rng, &mut init),
+            Err(TunnelError::InvalidPeerIndex)
+        );
+        assert_eq!(
+            tun.encapsulate_keepalive(1, &mut [0u8; TRANSPORT_OVERHEAD], now),
+            Err(TunnelError::InvalidPeerIndex)
+        );
+
+        // Outbound buffers must fit the transport header plus payload.
+        let mut ip_buf = [0u8; 64];
+        let ip_len = write_ipv4(&mut ip_buf, [10, 0, 0, 1], [10, 0, 0, 2], b"ping");
+        let ip = &ip_buf[..ip_len];
+        let mut small = [0u8; TRANSPORT_HEADER_SIZE];
+        assert_eq!(
+            tun.encapsulate(ip, &mut small, now),
+            Err(TunnelError::BufferTooSmall)
+        );
+        let mut too_small_for_header = [0u8; TRANSPORT_HEADER_SIZE + 4];
+        assert_eq!(
+            tun.encapsulate_in_place(&mut too_small_for_header, 5, now),
+            Err(TunnelError::BufferTooSmall)
+        );
+
+        // Unroutable destination.
+        let mut wire = [0u8; 128];
+        let other_len = write_ipv4(&mut ip_buf, [10, 0, 0, 1], [192, 168, 1, 1], b"ping");
+        assert_eq!(
+            tun.encapsulate(&ip_buf[..other_len], &mut wire, now),
+            Err(TunnelError::NoRoute)
+        );
+
+        // Inner packets are inspected before routing.
+        let mut bad = [0u8; 64];
+        bad[TRANSPORT_HEADER_SIZE] = 0x00;
+        assert_eq!(
+            tun.encapsulate_in_place(&mut bad, 20, now),
+            Err(TunnelError::Routing(RoutingError::UnknownIpVersion(0)))
+        );
+        assert_eq!(
+            tun.encapsulate_in_place(&mut bad, 0, now),
+            Err(TunnelError::Routing(RoutingError::PacketTooShort))
+        );
+
+        // Truncated wire packets are rejected before dispatch.
+        let mut reply = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun.decapsulate_in_place(&mut [0u8; 3], b"a", now, &mut rng, &mut reply),
+            Err(TunnelError::Wire(WireError::TooShort))
+        );
+    }
+
+    #[test]
+    fn encapsulation_needs_a_live_session() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let mut allowed_a = all_ips();
+        let mut allowed_b = all_ips();
+        let mut peers_a = [make_peer(
+            &mut crypto,
+            &priv_a,
+            &PRIVATE_B,
+            &mut allowed_a,
+            None,
+        )];
+        let mut peers_b = [make_peer(
+            &mut crypto,
+            &priv_b,
+            &PRIVATE_A,
+            &mut allowed_b,
+            None,
+        )];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut rng_a = StepRng(5);
+        let mut rng_b = StepRng(6);
+
+        let mut ip_buf = [0u8; 64];
+        let ip_len = write_ipv4(&mut ip_buf, [10, 0, 0, 1], [10, 0, 0, 2], b"ping");
+        let ip = &ip_buf[..ip_len];
+        let mut wire = [0u8; 128];
+
+        // No session yet: ask the caller to start a handshake.
+        assert_eq!(
+            tun_a.encapsulate(ip, &mut wire, t(10)),
+            Ok(EncapResult::NeedsHandshake { peer_idx: 0 })
+        );
+        assert_eq!(
+            tun_a.poll_timers(t(10)),
+            Some(TunnelTimerEvent {
+                peer_idx: 0,
+                action: TimerAction::SendHandshakeInitiation,
+            }),
+            "a missing session requests a rekey"
+        );
+
+        complete_handshake(
+            &mut tun_a,
+            &mut tun_b,
+            &mut rng_a,
+            &mut rng_b,
+            t(10),
+            tai(1, 0),
+        );
+
+        let EncapResult::SendPacket { needs_rekey, .. } =
+            tun_a.encapsulate(ip, &mut wire, t(10)).unwrap()
+        else {
+            panic!("expected an encrypted packet");
+        };
+        assert!(!needs_rekey);
+
+        // Empty keepalives encrypt to just header + tag and decrypt back to nothing.
+        let mut keepalive = [0u8; TRANSPORT_OVERHEAD];
+        let EncapResult::SendPacket {
+            len: keepalive_len, ..
+        } = tun_a
+            .encapsulate_keepalive(0, &mut keepalive, t(10))
+            .unwrap()
+        else {
+            panic!("expected a keepalive packet");
+        };
+        assert_eq!(keepalive_len, TRANSPORT_OVERHEAD);
+        let mut reply = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(
+                    &mut keepalive[..keepalive_len],
+                    b"a",
+                    t(10),
+                    &mut rng_b,
+                    &mut reply
+                )
+                .unwrap(),
+            DecapResult::Keepalive { peer_idx: 0 }
+        );
+
+        // Sessions past REJECT_AFTER_TIME are unusable.
+        let expired = t(10).saturating_add(REJECT_AFTER_TIME);
+        assert_eq!(
+            tun_a.encapsulate(ip, &mut wire, expired),
+            Ok(EncapResult::NeedsHandshake { peer_idx: 0 })
+        );
+    }
+
+    #[test]
+    fn aged_or_busy_sessions_request_a_rekey() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let mut allowed_a = all_ips();
+        let mut allowed_b = all_ips();
+        let mut peers_a = [make_peer(
+            &mut crypto,
+            &priv_a,
+            &PRIVATE_B,
+            &mut allowed_a,
+            None,
+        )];
+        let mut peers_b = [make_peer(
+            &mut crypto,
+            &priv_b,
+            &PRIVATE_A,
+            &mut allowed_b,
+            None,
+        )];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut rng_a = StepRng(7);
+        let mut rng_b = StepRng(8);
+
+        complete_handshake(
+            &mut tun_a,
+            &mut tun_b,
+            &mut rng_a,
+            &mut rng_b,
+            t(10),
+            tai(1, 0),
+        );
+
+        let mut ip_buf = [0u8; 64];
+        let ip_len = write_ipv4(&mut ip_buf, [10, 0, 0, 1], [10, 0, 0, 2], b"ping");
+        let ip = &ip_buf[..ip_len];
+        let mut wire = [0u8; 128];
+        let rekey_at = t(10).saturating_add(REKEY_AFTER_TIME);
+
+        // The initiator asks for a rekey once the session is old enough.
+        let EncapResult::SendPacket { needs_rekey, .. } =
+            tun_a.encapsulate(ip, &mut wire, rekey_at).unwrap()
+        else {
+            panic!("expected an encrypted packet");
+        };
+        assert!(needs_rekey);
+        assert_eq!(
+            tun_a.poll_timers(rekey_at),
+            Some(TunnelTimerEvent {
+                peer_idx: 0,
+                action: TimerAction::SendHandshakeInitiation,
+            })
+        );
+
+        // The responder keeps using the session until it expires.
+        let EncapResult::SendPacket {
+            len, needs_rekey, ..
+        } = tun_a.encapsulate(ip, &mut wire, t(10)).unwrap()
+        else {
+            panic!("expected an encrypted packet");
+        };
+        assert_eq!(len, transport_packet_len(ip_len));
+        assert!(!needs_rekey);
+
+        // Either side rekeys once its send counter crosses the message limit.
+        tun_b.peers_mut()[0].current.as_mut().unwrap().send_nonce = REKEY_AFTER_MESSAGES;
+        let EncapResult::SendPacket { needs_rekey, .. } =
+            tun_b.encapsulate(ip, &mut wire, t(11)).unwrap()
+        else {
+            panic!("expected an encrypted packet");
+        };
+        assert!(needs_rekey);
+    }
+
+    #[test]
+    fn retired_sessions_still_decrypt_and_unknown_indices_are_rejected() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let mut allowed_a = all_ips();
+        let mut allowed_b = all_ips();
+        let mut peers_a = [make_peer(
+            &mut crypto,
+            &priv_a,
+            &PRIVATE_B,
+            &mut allowed_a,
+            None,
+        )];
+        let mut peers_b = [make_peer(
+            &mut crypto,
+            &priv_b,
+            &PRIVATE_A,
+            &mut allowed_b,
+            None,
+        )];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut rng_a = StepRng(11);
+        let mut rng_b = StepRng(12);
+
+        complete_handshake(
+            &mut tun_a,
+            &mut tun_b,
+            &mut rng_a,
+            &mut rng_b,
+            t(10),
+            tai(1, 0),
+        );
+
+        // Encrypt a packet on the first session but delay delivering it.
+        let mut ip_buf = [0u8; 64];
+        let ip_len = write_ipv4(&mut ip_buf, [10, 0, 0, 1], [10, 0, 0, 2], b"in flight");
+        let ip = &ip_buf[..ip_len];
+        let mut old_packet = [0u8; 128];
+        let EncapResult::SendPacket { len: old_len, .. } =
+            tun_a.encapsulate(ip, &mut old_packet, t(10)).unwrap()
+        else {
+            panic!("expected an encrypted packet");
+        };
+
+        // A second handshake moves the first session into `previous` on both sides.
+        complete_handshake(
+            &mut tun_a,
+            &mut tun_b,
+            &mut rng_a,
+            &mut rng_b,
+            t(11),
+            tai(2, 0),
+        );
+        assert!(tun_b.peers()[0].previous.is_some());
+
+        let mut reply = [0u8; HANDSHAKE_RESP_SIZE];
+        let DecapResult::InnerPacket { offset, len, .. } = tun_b
+            .decapsulate_in_place(
+                &mut old_packet[..old_len],
+                b"a",
+                t(12),
+                &mut rng_b,
+                &mut reply,
+            )
+            .unwrap()
+        else {
+            panic!("expected the retired session to decrypt");
+        };
+        assert_eq!(&old_packet[offset..offset + len], ip);
+
+        // Replays are rejected on retired sessions too.
+        assert_eq!(
+            tun_b.decapsulate_in_place(
+                &mut old_packet[..old_len],
+                b"a",
+                t(12),
+                &mut rng_b,
+                &mut reply
+            ),
+            Err(TunnelError::Session(SessionError::Replay))
+        );
+
+        // Receiver indices we do not own are rejected for both packet kinds.
+        let mut unknown_transport = [0u8; TRANSPORT_OVERHEAD];
+        unknown_transport[0] = MSG_TRANSPORT_DATA;
+        unknown_transport[4..8].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+        assert_eq!(
+            tun_b.decapsulate_in_place(&mut unknown_transport, b"a", t(12), &mut rng_b, &mut reply),
+            Err(TunnelError::UnknownSession)
+        );
+
+        let mut unknown_cookie = [0u8; COOKIE_REPLY_SIZE];
+        unknown_cookie[0] = MSG_COOKIE_REPLY;
+        unknown_cookie[4..8].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+        assert_eq!(
+            tun_b.decapsulate_in_place(&mut unknown_cookie, b"a", t(12), &mut rng_b, &mut reply),
+            Err(TunnelError::UnknownSession)
+        );
+
+        // A response for a superseded initiation no longer matches a pending index.
+        let mut init_1 = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, t(20), tai(3, 0), &mut rng_a, &mut init_1)
+            .unwrap();
+        let mut resp_1 = [0u8; HANDSHAKE_RESP_SIZE];
+        tun_b
+            .decapsulate_in_place(&mut init_1, b"a", t(20), &mut rng_b, &mut resp_1)
+            .unwrap();
+
+        let mut init_2 = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, t(21), tai(4, 0), &mut rng_a, &mut init_2)
+            .unwrap();
+        assert_eq!(
+            tun_a.decapsulate_in_place(&mut resp_1, b"b", t(21), &mut rng_a, &mut reply),
+            Err(TunnelError::Handshake(HandshakeError::UnexpectedResponse))
+        );
+    }
+
+    #[test]
+    fn handshake_messages_are_validated_before_use() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let priv_c = SecretKey::from(PRIVATE_C);
+        let mut allowed_a = all_ips();
+        let mut allowed_b = all_ips();
+        let mut allowed_c = all_ips();
+        let mut peers_a = [make_peer(
+            &mut crypto,
+            &priv_a,
+            &PRIVATE_B,
+            &mut allowed_a,
+            None,
+        )];
+        let mut peers_b = [make_peer(
+            &mut crypto,
+            &priv_b,
+            &PRIVATE_A,
+            &mut allowed_b,
+            None,
+        )];
+        let mut peers_c = [make_peer(
+            &mut crypto,
+            &priv_c,
+            &PRIVATE_B,
+            &mut allowed_c,
+            None,
+        )];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut tun_c: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_c, ManagedSlice::Borrowed(&mut peers_c));
+        let mut rng_a = StepRng(13);
+        let mut rng_b = StepRng(14);
+        let mut rng_c = StepRng(15);
+        let now = t(10);
+        let mut reply = [0u8; HANDSHAKE_RESP_SIZE];
+
+        // A peer unknown to the responder is refused after MAC1 verification.
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_c
+            .initiate_handshake(0, now, tai(1, 0), &mut rng_c, &mut init)
+            .unwrap();
+        assert_eq!(
+            tun_b.decapsulate_in_place(&mut init, b"c", now, &mut rng_b, &mut reply),
+            Err(TunnelError::Handshake(HandshakeError::UnknownPeer))
+        );
+
+        // A corrupted MAC1 never reaches peer lookup.
+        let mut bad_init = init;
+        bad_init[HANDSHAKE_INIT_SIZE - 32] ^= 0x01;
+        assert_eq!(
+            tun_b.decapsulate_in_place(&mut bad_init, b"c", now, &mut rng_b, &mut reply),
+            Err(TunnelError::Handshake(HandshakeError::InvalidMac1))
+        );
+
+        // A corrupted MAC1 on a response is rejected before any state is touched.
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, now, tai(1, 0), &mut rng_a, &mut init)
+            .unwrap();
+        let mut resp = [0u8; HANDSHAKE_RESP_SIZE];
+        tun_b
+            .decapsulate_in_place(&mut init, b"a", now, &mut rng_b, &mut resp)
+            .unwrap();
+        let mut bad_resp = resp;
+        bad_resp[HANDSHAKE_RESP_SIZE - 32] ^= 0x01;
+        assert_eq!(
+            tun_a.decapsulate_in_place(&mut bad_resp, b"b", now, &mut rng_a, &mut reply),
+            Err(TunnelError::Handshake(HandshakeError::InvalidMac1))
+        );
+
+        // A response that authenticates but leaves no room for the confirmation
+        // keepalive is refused after the session is installed.
+        let mut tiny_reply = [0u8; TRANSPORT_OVERHEAD - 1];
+        assert_eq!(
+            tun_a.decapsulate_in_place(&mut resp, b"b", now, &mut rng_a, &mut tiny_reply),
+            Err(TunnelError::BufferTooSmall)
+        );
+
+        // A replayed initiation timestamp is rejected.
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, t(11), tai(5, 0), &mut rng_a, &mut init)
+            .unwrap();
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(&mut init, b"a", t(11), &mut rng_b, &mut reply)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: Some(0),
+                len: HANDSHAKE_RESP_SIZE,
+            }
+        );
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, t(12), tai(5, 0), &mut rng_a, &mut init)
+            .unwrap();
+        assert_eq!(
+            tun_b.decapsulate_in_place(&mut init, b"a", t(12), &mut rng_b, &mut reply),
+            Err(TunnelError::Handshake(HandshakeError::ReplayTimestamp))
+        );
+    }
+
+    #[test]
+    fn mismatched_preshared_key_breaks_the_handshake() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let mut allowed_a = all_ips();
+        let mut allowed_b = all_ips();
+        let mut peers_a = [make_peer(
+            &mut crypto,
+            &priv_a,
+            &PRIVATE_B,
+            &mut allowed_a,
+            None,
+        )];
+        let mut peers_b = [make_peer(
+            &mut crypto,
+            &priv_b,
+            &PRIVATE_A,
+            &mut allowed_b,
+            None,
+        )];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut rng_a = StepRng(22);
+        let mut rng_b = StepRng(23);
+
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, t(10), tai(1, 0), &mut rng_a, &mut init)
+            .unwrap();
+
+        // The responder mixes in a PSK the initiator does not know.
+        tun_b.peers_mut()[0].preshared_key = SecretKey::from([0x99; 32]);
+        let mut resp = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(&mut init, b"a", t(10), &mut rng_b, &mut resp)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: Some(0),
+                len: HANDSHAKE_RESP_SIZE,
+            }
+        );
+
+        let mut reply = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_a.decapsulate_in_place(&mut resp, b"b", t(10), &mut rng_a, &mut reply),
+            Err(TunnelError::Handshake(HandshakeError::Crypto(
+                CryptoError::DecryptionFailed
+            )))
+        );
+    }
+
+    #[test]
+    fn under_load_requires_a_cookie_for_responses() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let mut allowed_a = all_ips();
+        let mut allowed_b = all_ips();
+        let mut peers_a = [make_peer(
+            &mut crypto,
+            &priv_a,
+            &PRIVATE_B,
+            &mut allowed_a,
+            None,
+        )];
+        let mut peers_b = [make_peer(
+            &mut crypto,
+            &priv_b,
+            &PRIVATE_A,
+            &mut allowed_b,
+            None,
+        )];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut rng_a = StepRng(16);
+        let mut rng_b = StepRng(17);
+        let now = t(10);
+        let mut reply = [0u8; HANDSHAKE_RESP_SIZE];
+
+        tun_a.set_under_load(true);
+
+        // 1. A initiates and B answers in the clear.
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, now, tai(1, 0), &mut rng_a, &mut init)
+            .unwrap();
+        let mut resp = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(&mut init, b"a", now, &mut rng_b, &mut resp)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: Some(0),
+                len: HANDSHAKE_RESP_SIZE,
+            }
+        );
+
+        // 2. A is under load: the response is answered with a CookieReply.
+        assert_eq!(
+            tun_a
+                .decapsulate_in_place(&mut resp, b"b", now, &mut rng_a, &mut reply)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: None,
+                len: COOKIE_REPLY_SIZE,
+            }
+        );
+
+        // 3. A CookieReply bound to our pending index but failing to decrypt is a crypto error.
+        let pending_index = tun_a.peers()[0].pending.as_ref().unwrap().local_index;
+        let mut bogus = [0u8; COOKIE_REPLY_SIZE];
+        bogus[0] = MSG_COOKIE_REPLY;
+        bogus[4..8].copy_from_slice(&pending_index.to_le_bytes());
+        bogus[32..].fill(0xAA);
+        assert_eq!(
+            tun_a.decapsulate_in_place(&mut bogus, b"b", now, &mut rng_a, &mut reply),
+            Err(TunnelError::Crypto(CryptoError::DecryptionFailed))
+        );
+
+        // 4. B stores the cookie from A's CookieReply.
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(
+                    &mut reply[..COOKIE_REPLY_SIZE],
+                    b"a",
+                    now,
+                    &mut rng_b,
+                    &mut resp
+                )
+                .unwrap(),
+            DecapResult::Done
+        );
+
+        // 5. A retransmits; B now authenticates its response with MAC2.
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, now, tai(1, 1), &mut rng_a, &mut init)
+            .unwrap();
+        let mut resp = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(&mut init, b"a", now, &mut rng_b, &mut resp)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: Some(0),
+                len: HANDSHAKE_RESP_SIZE,
+            }
+        );
+        assert!(
+            resp[HANDSHAKE_RESP_SIZE - 16..].iter().any(|&b| b != 0),
+            "response must carry a cookie MAC2"
+        );
+
+        // 6. The cookie-authenticated response is accepted and confirmed.
+        let mut confirm = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_a
+                .decapsulate_in_place(&mut resp, b"b", now, &mut rng_a, &mut confirm)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: Some(0),
+                len: TRANSPORT_OVERHEAD,
+            }
+        );
+        assert!(tun_a.peers()[0].has_active_session(now));
+    }
+
+    #[test]
+    fn sender_indices_avoid_collisions() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let mut allowed = all_ips();
+        let mut peers = [make_peer(
+            &mut crypto,
+            &priv_a,
+            &PRIVATE_B,
+            &mut allowed,
+            None,
+        )];
+        let mut tun: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers));
+        let mut rng = FixedIndexRng;
+
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun.initiate_handshake(0, t(0), tai(1, 0), &mut rng, &mut init)
+            .unwrap();
+        assert_eq!(
+            HandshakeInitiation::from_bytes(&init)
+                .unwrap()
+                .sender_index
+                .get(),
+            1
+        );
+
+        // The pending handshake already owns index 1, so the fallback probe must pick 2.
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun.initiate_handshake(0, t(1), tai(2, 0), &mut rng, &mut init)
+            .unwrap();
+        assert_eq!(
+            HandshakeInitiation::from_bytes(&init)
+                .unwrap()
+                .sender_index
+                .get(),
+            2
+        );
+    }
 }

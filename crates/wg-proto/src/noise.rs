@@ -367,7 +367,39 @@ pub fn consume_response<C: Crypto>(
 #[cfg(all(test, feature = "software-crypto"))]
 mod tests {
     use super::*;
+    use crate::cookie::{CookieGenerator, derive_cookie_key, derive_mac1_key};
     use crate::crypto::SoftwareCrypto;
+    use crate::wire::{COOKIE_REPLY_SIZE, CookieReply, HANDSHAKE_INIT_SIZE, HANDSHAKE_RESP_SIZE};
+
+    /// Deterministic RNG that spreads successive bytes so repeated ephemeral keys differ.
+    struct StepRng(u8);
+
+    impl Random for StepRng {
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            for byte in dest.iter_mut() {
+                *byte = self.0;
+                self.0 = self.0.wrapping_add(37);
+            }
+        }
+    }
+
+    fn parties() -> (SecretKey, PublicKey, SecretKey, PublicKey) {
+        let private_a = SecretKey::from([0x11; 32]);
+        let private_b = SecretKey::from([0x22; 32]);
+        let public_a = PublicKey(SoftwareCrypto.public_key(private_a.as_bytes()));
+        let public_b = PublicKey(SoftwareCrypto.public_key(private_b.as_bytes()));
+        (private_a, public_a, private_b, public_b)
+    }
+
+    fn static_dh(private: &SecretKey, public: &PublicKey) -> [u8; 32] {
+        SoftwareCrypto
+            .dh(private.as_bytes(), public.as_bytes())
+            .unwrap()
+    }
+
+    fn mac1_key(public: &PublicKey) -> [u8; 32] {
+        derive_mac1_key(&mut SoftwareCrypto, public.as_bytes())
+    }
 
     #[test]
     fn initial_constants_match_blake2s() {
@@ -377,5 +409,345 @@ mod tests {
             c.blake2s_256(&[&INITIAL_CHAIN_KEY, IDENTIFIER]),
             INITIAL_HASH
         );
+    }
+
+    #[test]
+    fn handshake_error_wraps_crypto_errors() {
+        assert_eq!(
+            HandshakeError::from(CryptoError::InvalidKey),
+            HandshakeError::Crypto(CryptoError::InvalidKey)
+        );
+    }
+
+    #[test]
+    fn full_handshake_derives_matching_transport_keys() {
+        let mut crypto = SoftwareCrypto;
+        let (private_a, public_a, private_b, public_b) = parties();
+        let dh_a = static_dh(&private_a, &public_b);
+        let dh_b = static_dh(&private_b, &public_a);
+        let mac1_a = mac1_key(&public_a);
+        let mac1_b = mac1_key(&public_b);
+        let now = Instant::from_secs(5);
+        let tai = Tai64n::from_unix(1_700_000_000, 42);
+        let mut rng_a = StepRng(3);
+        let mut rng_b = StepRng(9);
+        let mut cookie_a = CookieState::new();
+        let mut cookie_b = CookieState::new();
+
+        let mut init_buf = [0u8; HANDSHAKE_INIT_SIZE];
+        let init = HandshakeInitiation::from_bytes_mut(&mut init_buf).unwrap();
+        let pending = create_initiation(
+            &mut crypto,
+            &mut rng_a,
+            &public_a,
+            &public_b,
+            &dh_a,
+            &mac1_b,
+            &mut cookie_a,
+            111,
+            tai,
+            now,
+            init,
+        )
+        .unwrap();
+
+        assert_eq!(pending.local_index, 111);
+        assert_eq!(init.msg_type, MSG_HANDSHAKE_INITIATION);
+        assert_eq!(init.sender_index.get(), 111);
+        assert_eq!(
+            init.mac1,
+            compute_mac1(&mut crypto, &mac1_b, init.mac1_input())
+        );
+        assert_eq!(init.mac2, [0u8; 16], "no cookie means MAC2 stays zero");
+
+        let mut parsed =
+            begin_consume_initiation(&mut crypto, &private_b, &public_b, &mac1_b, init).unwrap();
+        assert_eq!(parsed.remote_static, public_a);
+        assert_eq!(parsed.remote_index, 111);
+        let timestamp =
+            finish_consume_initiation(&mut crypto, &mut parsed, &dh_b, &Tai64n::ZERO).unwrap();
+        assert_eq!(timestamp, tai);
+
+        let mut resp_buf = [0u8; HANDSHAKE_RESP_SIZE];
+        let resp = HandshakeResponse::from_bytes_mut(&mut resp_buf).unwrap();
+        let keys_b = create_response(
+            &mut crypto,
+            &mut rng_b,
+            &parsed,
+            &SecretKey::ZERO,
+            &mac1_a,
+            &mut cookie_b,
+            222,
+            now,
+            resp,
+        )
+        .unwrap();
+
+        assert_eq!(resp.msg_type, MSG_HANDSHAKE_RESPONSE);
+        assert_eq!(resp.sender_index.get(), 222);
+        assert_eq!(resp.receiver_index.get(), 111);
+        assert_eq!(
+            resp.mac1,
+            compute_mac1(&mut crypto, &mac1_a, resp.mac1_input())
+        );
+
+        let keys_a = consume_response(
+            &mut crypto,
+            &private_a,
+            &mac1_a,
+            &SecretKey::ZERO,
+            &pending,
+            resp,
+        )
+        .unwrap();
+
+        // Each side sends with its own key and receives with the peer's.
+        assert_eq!(keys_a.send_key, keys_b.recv_key);
+        assert_eq!(keys_a.recv_key, keys_b.send_key);
+        assert_ne!(keys_a.send_key, keys_a.recv_key);
+    }
+
+    #[test]
+    fn initiation_rejects_bad_mac1_corrupt_ciphertext_and_replayed_timestamp() {
+        let mut crypto = SoftwareCrypto;
+        let (private_a, public_a, private_b, public_b) = parties();
+        let dh_a = static_dh(&private_a, &public_b);
+        let dh_b = static_dh(&private_b, &public_a);
+        let mac1_b = mac1_key(&public_b);
+        let now = Instant::from_secs(5);
+        let tai = Tai64n::from_unix(1_700_000_000, 1);
+
+        let mut init_buf = [0u8; HANDSHAKE_INIT_SIZE];
+        let init = HandshakeInitiation::from_bytes_mut(&mut init_buf).unwrap();
+        create_initiation(
+            &mut crypto,
+            &mut StepRng(1),
+            &public_a,
+            &public_b,
+            &dh_a,
+            &mac1_b,
+            &mut CookieState::new(),
+            7,
+            tai,
+            now,
+            init,
+        )
+        .unwrap();
+
+        let good_mac1 = init.mac1;
+        init.mac1[0] ^= 0x01;
+        assert_eq!(
+            begin_consume_initiation(&mut crypto, &private_b, &public_b, &mac1_b, init).err(),
+            Some(HandshakeError::InvalidMac1)
+        );
+        init.mac1 = good_mac1;
+
+        // Tampering with the encrypted static key is caught by the AEAD tag.
+        let good_static = init.encrypted_static;
+        init.encrypted_static[0] ^= 0x01;
+        init.mac1 = compute_mac1(&mut crypto, &mac1_b, init.mac1_input());
+        assert_eq!(
+            begin_consume_initiation(&mut crypto, &private_b, &public_b, &mac1_b, init).err(),
+            Some(HandshakeError::Crypto(CryptoError::DecryptionFailed))
+        );
+        init.encrypted_static = good_static;
+        init.mac1 = compute_mac1(&mut crypto, &mac1_b, init.mac1_input());
+
+        let mut parsed =
+            begin_consume_initiation(&mut crypto, &private_b, &public_b, &mac1_b, init).unwrap();
+        assert_eq!(
+            finish_consume_initiation(&mut crypto, &mut parsed, &dh_b, &tai).err(),
+            Some(HandshakeError::ReplayTimestamp),
+            "timestamps must be strictly newer than the last accepted one"
+        );
+
+        let mut parsed =
+            begin_consume_initiation(&mut crypto, &private_b, &public_b, &mac1_b, init).unwrap();
+        assert_eq!(
+            finish_consume_initiation(&mut crypto, &mut parsed, &dh_b, &Tai64n::ZERO).unwrap(),
+            tai
+        );
+    }
+
+    #[test]
+    fn response_is_rejected_on_foreign_index_or_bad_mac1() {
+        let mut crypto = SoftwareCrypto;
+        let (private_a, public_a, private_b, public_b) = parties();
+        let dh_a = static_dh(&private_a, &public_b);
+        let dh_b = static_dh(&private_b, &public_a);
+        let mac1_a = mac1_key(&public_a);
+        let mac1_b = mac1_key(&public_b);
+        let now = Instant::from_secs(5);
+
+        let mut init_buf = [0u8; HANDSHAKE_INIT_SIZE];
+        let init = HandshakeInitiation::from_bytes_mut(&mut init_buf).unwrap();
+        let pending = create_initiation(
+            &mut crypto,
+            &mut StepRng(2),
+            &public_a,
+            &public_b,
+            &dh_a,
+            &mac1_b,
+            &mut CookieState::new(),
+            333,
+            Tai64n::from_unix(1_700_000_000, 2),
+            now,
+            init,
+        )
+        .unwrap();
+
+        let mut parsed =
+            begin_consume_initiation(&mut crypto, &private_b, &public_b, &mac1_b, init).unwrap();
+        finish_consume_initiation(&mut crypto, &mut parsed, &dh_b, &Tai64n::ZERO).unwrap();
+
+        let mut resp_buf = [0u8; HANDSHAKE_RESP_SIZE];
+        let resp = HandshakeResponse::from_bytes_mut(&mut resp_buf).unwrap();
+        create_response(
+            &mut crypto,
+            &mut StepRng(4),
+            &parsed,
+            &SecretKey::ZERO,
+            &mac1_a,
+            &mut CookieState::new(),
+            4444,
+            now,
+            resp,
+        )
+        .unwrap();
+
+        // Authentic MAC1 (we can compute it) but addressed to another initiation.
+        resp.receiver_index.set(pending.local_index + 1);
+        resp.mac1 = compute_mac1(&mut crypto, &mac1_a, resp.mac1_input());
+        assert_eq!(
+            consume_response(
+                &mut crypto,
+                &private_a,
+                &mac1_a,
+                &SecretKey::ZERO,
+                &pending,
+                resp
+            )
+            .err(),
+            Some(HandshakeError::UnexpectedResponse)
+        );
+
+        // MAC1 is verified before the receiver index is even inspected.
+        resp.receiver_index.set(pending.local_index);
+        resp.mac1[0] ^= 0x01;
+        assert_eq!(
+            consume_response(
+                &mut crypto,
+                &private_a,
+                &mac1_a,
+                &SecretKey::ZERO,
+                &pending,
+                resp
+            )
+            .err(),
+            Some(HandshakeError::InvalidMac1)
+        );
+    }
+
+    #[test]
+    fn outgoing_handshakes_attach_cookie_mac2() {
+        let mut crypto = SoftwareCrypto;
+        let (private_a, public_a, private_b, public_b) = parties();
+        let dh_a = static_dh(&private_a, &public_b);
+        let dh_b = static_dh(&private_b, &public_a);
+        let mac1_a = mac1_key(&public_a);
+        let mac1_b = mac1_key(&public_b);
+        let now = Instant::from_secs(50);
+        let mut rng = StepRng(21);
+        let last_mac1 = [0x33u8; 16];
+
+        // Cookie from B, as consumed by A after a CookieReply.
+        let mut reply_buf = [0u8; COOKIE_REPLY_SIZE];
+        let reply = CookieReply::from_bytes_mut(&mut reply_buf).unwrap();
+        let mut generator_b = CookieGenerator::new(&mut crypto, public_b.as_bytes());
+        generator_b.create_reply(
+            &mut crypto,
+            &mut rng,
+            1,
+            &last_mac1,
+            b"a-endpoint",
+            now,
+            reply,
+        );
+
+        let cookie_key_a = derive_cookie_key(&mut crypto, public_b.as_bytes());
+        let mut cookie_a = CookieState::new();
+        cookie_a.set_last_mac1(last_mac1);
+        cookie_a
+            .consume_reply(&mut crypto, &cookie_key_a, reply, now)
+            .unwrap();
+        let cookie_for_a = *cookie_a.valid_cookie(now).unwrap();
+
+        let mut init_buf = [0u8; HANDSHAKE_INIT_SIZE];
+        let init = HandshakeInitiation::from_bytes_mut(&mut init_buf).unwrap();
+        create_initiation(
+            &mut crypto,
+            &mut rng,
+            &public_a,
+            &public_b,
+            &dh_a,
+            &mac1_b,
+            &mut cookie_a,
+            9,
+            Tai64n::from_unix(5, 0),
+            now,
+            init,
+        )
+        .unwrap();
+        assert_eq!(
+            init.mac2,
+            compute_mac2(&mut crypto, &cookie_for_a, init.mac2_input())
+        );
+        assert_ne!(init.mac2, [0u8; 16]);
+
+        // Cookie from A, as consumed by B before answering.
+        let mut reply_buf = [0u8; COOKIE_REPLY_SIZE];
+        let reply = CookieReply::from_bytes_mut(&mut reply_buf).unwrap();
+        let mut generator_a = CookieGenerator::new(&mut crypto, public_a.as_bytes());
+        generator_a.create_reply(
+            &mut crypto,
+            &mut rng,
+            2,
+            &last_mac1,
+            b"b-endpoint",
+            now,
+            reply,
+        );
+
+        let cookie_key_b = derive_cookie_key(&mut crypto, public_a.as_bytes());
+        let mut cookie_b = CookieState::new();
+        cookie_b.set_last_mac1(last_mac1);
+        cookie_b
+            .consume_reply(&mut crypto, &cookie_key_b, reply, now)
+            .unwrap();
+        let cookie_for_b = *cookie_b.valid_cookie(now).unwrap();
+
+        let mut parsed =
+            begin_consume_initiation(&mut crypto, &private_b, &public_b, &mac1_b, init).unwrap();
+        finish_consume_initiation(&mut crypto, &mut parsed, &dh_b, &Tai64n::ZERO).unwrap();
+
+        let mut resp_buf = [0u8; HANDSHAKE_RESP_SIZE];
+        let resp = HandshakeResponse::from_bytes_mut(&mut resp_buf).unwrap();
+        create_response(
+            &mut crypto,
+            &mut rng,
+            &parsed,
+            &SecretKey::ZERO,
+            &mac1_a,
+            &mut cookie_b,
+            12,
+            now,
+            resp,
+        )
+        .unwrap();
+        assert_eq!(
+            resp.mac2,
+            compute_mac2(&mut crypto, &cookie_for_b, resp.mac2_input())
+        );
+        assert_ne!(resp.mac2, [0u8; 16]);
     }
 }

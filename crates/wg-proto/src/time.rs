@@ -90,3 +90,68 @@ impl Tai64n {
         &self.0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duration_conversions() {
+        assert_eq!(Duration::ZERO, Duration::default());
+        assert_eq!(Duration::from_millis(1_500).as_millis(), 1_500);
+        assert_eq!(Duration::from_millis(1_500).as_secs(), 1);
+        assert_eq!(Duration::from_millis(999).as_secs(), 0);
+        assert_eq!(Duration::from_secs(3).as_millis(), 3_000);
+        assert!(Duration::from_secs(1) > Duration::from_millis(999));
+    }
+
+    #[test]
+    fn instant_saturates_at_both_ends() {
+        let t = Instant::from_secs(2);
+        assert_eq!(t.as_millis(), 2_000);
+        assert_eq!(Instant::from_millis(5), Instant(5));
+        assert_eq!(Instant::default(), Instant(0));
+
+        assert_eq!(
+            t.saturating_add(Duration::from_secs(1)),
+            Instant::from_secs(3)
+        );
+        assert_eq!(
+            Instant(u64::MAX).saturating_add(Duration::from_millis(1)),
+            Instant(u64::MAX)
+        );
+        assert_eq!(
+            t.saturating_duration_since(Instant::from_secs(1)),
+            Duration::from_secs(1)
+        );
+        // Earlier timestamps saturate to zero instead of wrapping.
+        assert_eq!(
+            Instant::from_secs(1).saturating_duration_since(t),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn tai64n_from_unix_encodes_offset_and_nanos() {
+        // Unix epoch 0 maps to the TAI64 label 0x400000000000000a.
+        assert_eq!(
+            Tai64n::from_unix(0, 0x1234_5678).as_bytes(),
+            &[0x40, 0, 0, 0, 0, 0, 0, 0x0a, 0x12, 0x34, 0x56, 0x78]
+        );
+        assert_eq!(
+            Tai64n::from_unix(1, 0),
+            Tai64n([0x40, 0, 0, 0, 0, 0, 0, 0x0b, 0, 0, 0, 0])
+        );
+        assert_eq!(Tai64n::default(), Tai64n::ZERO);
+    }
+
+    #[test]
+    fn tai64n_ordering_compares_bytes() {
+        let base = Tai64n::from_unix(1_700_000_000, 0);
+        assert!(Tai64n::from_unix(1_700_000_001, 0).is_newer_than(&base));
+        assert!(Tai64n::from_unix(1_700_000_000, 1).is_newer_than(&base));
+        assert!(!base.is_newer_than(&base));
+        assert!(!Tai64n::ZERO.is_newer_than(&base));
+        assert!(base.is_newer_than(&Tai64n::ZERO));
+    }
+}

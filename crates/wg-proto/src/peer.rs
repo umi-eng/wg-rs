@@ -129,9 +129,7 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
             None => (None, false, 0),
         };
         let has_any = self.current.is_some() || self.previous.is_some() || self.next.is_some();
-        let action = self
-            .timers
-            .poll(now, created, is_init, nonce, has_any);
+        let action = self.timers.poll(now, created, is_init, nonce, has_any);
         if action == Some(TimerAction::ZeroKeys) {
             self.zero_keys();
         }
@@ -144,5 +142,189 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
             None => (None, false),
         };
         self.timers.next_deadline(created, is_init)
+    }
+}
+
+#[cfg(all(test, feature = "software-crypto"))]
+mod tests {
+    use super::*;
+    use crate::cookie::{derive_cookie_key, derive_mac1_key};
+    use crate::crypto::SoftwareCrypto;
+    use crate::timers::{REJECT_AFTER_TIME, REKEY_AFTER_TIME, REKEY_ATTEMPT_TIME};
+    use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    const LOCAL_PRIVATE: [u8; 32] = [0x01; 32];
+    const REMOTE_PRIVATE: [u8; 32] = [0x02; 32];
+
+    fn t(secs: u64) -> Instant {
+        Instant::from_secs(secs)
+    }
+
+    fn new_peer<'a>(
+        crypto: &mut SoftwareCrypto,
+        allowed: &'a mut [AllowedIp],
+        persistent_keepalive: Option<Duration>,
+    ) -> Peer<'a, 4> {
+        let local_private = SecretKey::from(LOCAL_PRIVATE);
+        let remote_public = PublicKey(crypto.public_key(&REMOTE_PRIVATE));
+        Peer::new(
+            crypto,
+            &local_private,
+            PeerConfig {
+                public_key: remote_public,
+                preshared_key: None,
+                allowed_ips: ManagedSlice::Borrowed(allowed),
+                persistent_keepalive,
+            },
+        )
+        .unwrap()
+    }
+
+    fn session(
+        local_index: u32,
+        remote_index: u32,
+        created_at: Instant,
+        is_initiator: bool,
+    ) -> Session<4> {
+        Session::new(
+            local_index,
+            remote_index,
+            [0x11; 32],
+            [0x22; 32],
+            created_at,
+            is_initiator,
+        )
+    }
+
+    #[test]
+    fn new_derives_static_secrets_and_defaults() {
+        let mut crypto = SoftwareCrypto;
+        let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
+        let mut peer = new_peer(&mut crypto, &mut allowed, None);
+        let remote = peer.public_key;
+
+        assert_eq!(
+            peer.static_dh.0,
+            crypto.dh(&LOCAL_PRIVATE, remote.as_bytes()).unwrap()
+        );
+        assert_eq!(
+            peer.mac1_key,
+            derive_mac1_key(&mut crypto, remote.as_bytes())
+        );
+        assert_eq!(
+            peer.cookie_key,
+            derive_cookie_key(&mut crypto, remote.as_bytes())
+        );
+        assert_eq!(
+            peer.preshared_key.as_bytes(),
+            &[0u8; 32],
+            "no PSK means zeros"
+        );
+        assert_eq!(peer.last_timestamp, Tai64n::ZERO);
+        assert_eq!(peer.allowed_ips.len(), 1);
+        assert_eq!(
+            peer.longest_allowed_match(IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4))),
+            Some(0),
+            "0.0.0.0/0 matches everything"
+        );
+        assert!(peer.allows_source(IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4))));
+        assert!(!peer.allows_source(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+
+        assert!(peer.pending.is_none());
+        assert!(peer.current.is_none());
+        assert!(!peer.has_active_session(t(0)));
+        assert!(!peer.owns_index(7));
+        assert_eq!(peer.poll_timers(t(0)), None);
+        assert_eq!(peer.next_deadline(), None);
+    }
+
+    #[test]
+    fn session_slots_rotate_on_install_and_confirm() {
+        let mut crypto = SoftwareCrypto;
+        let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
+        let mut peer = new_peer(&mut crypto, &mut allowed, None);
+
+        peer.install_initiator_session(session(10, 20, t(0), true));
+        assert_eq!(peer.current.as_ref().unwrap().local_index, 10);
+        assert!(peer.owns_index(10));
+        assert!(peer.pending.is_none());
+
+        // A responder session waits in `next` until key confirmation arrives.
+        peer.install_responder_session(session(30, 40, t(0), false));
+        assert_eq!(peer.next.as_ref().unwrap().local_index, 30);
+        assert!(peer.owns_index(30));
+        assert_eq!(peer.current.as_ref().unwrap().local_index, 10);
+
+        peer.confirm_next_session();
+        assert_eq!(peer.current.as_ref().unwrap().local_index, 30);
+        assert_eq!(peer.previous.as_ref().unwrap().local_index, 10);
+        assert!(peer.next.is_none());
+
+        // A new initiator session keeps only one previous generation.
+        peer.install_initiator_session(session(50, 60, t(0), true));
+        assert_eq!(peer.current.as_ref().unwrap().local_index, 50);
+        assert_eq!(peer.previous.as_ref().unwrap().local_index, 30);
+        assert!(peer.next.is_none());
+
+        peer.zero_keys();
+        assert!(peer.current.is_none());
+        assert!(peer.previous.is_none());
+        assert!(peer.next.is_none());
+        assert!(!peer.owns_index(50));
+    }
+
+    #[test]
+    fn active_session_expires_at_reject_after_time() {
+        let mut crypto = SoftwareCrypto;
+        let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
+        let mut peer = new_peer(&mut crypto, &mut allowed, None);
+
+        peer.install_initiator_session(session(1, 2, t(100), true));
+        assert!(peer.has_active_session(t(100)));
+        assert!(peer.has_active_session(t(100).saturating_add(Duration(REJECT_AFTER_TIME.0 - 1))));
+        assert!(!peer.has_active_session(t(100).saturating_add(REJECT_AFTER_TIME)));
+    }
+
+    #[test]
+    fn timers_report_the_current_session_age() {
+        let mut crypto = SoftwareCrypto;
+        let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
+        let mut peer = new_peer(&mut crypto, &mut allowed, None);
+
+        peer.install_initiator_session(session(1, 2, t(100), true));
+        assert_eq!(
+            peer.next_deadline(),
+            Some(t(100).saturating_add(REKEY_AFTER_TIME))
+        );
+        assert_eq!(peer.poll_timers(t(100).saturating_add(Duration(1))), None);
+        assert_eq!(
+            peer.poll_timers(t(100).saturating_add(REKEY_AFTER_TIME)),
+            Some(TimerAction::SendHandshakeInitiation)
+        );
+
+        // A responder does not rekey on the initiator schedule.
+        peer.zero_keys();
+        peer.install_responder_session(session(3, 4, t(100), false));
+        peer.confirm_next_session();
+        assert_eq!(
+            peer.next_deadline(),
+            Some(t(100).saturating_add(Duration(REJECT_AFTER_TIME.0 * 3)))
+        );
+    }
+
+    #[test]
+    fn failed_handshake_attempts_zero_the_keys() {
+        let mut crypto = SoftwareCrypto;
+        let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
+        let mut peer = new_peer(&mut crypto, &mut allowed, None);
+
+        peer.current = Some(session(1, 2, t(0), false));
+        peer.timers.on_handshake_initiated(t(0));
+
+        assert_eq!(
+            peer.poll_timers(t(REKEY_ATTEMPT_TIME.as_secs())),
+            Some(TimerAction::ZeroKeys)
+        );
+        assert!(peer.current.is_none());
     }
 }
