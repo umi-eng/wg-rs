@@ -1,0 +1,24 @@
+[package]
+name = "wg-proto"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "no_std WireGuard wire protocol implementation for embedded devices"
+
+[features]
+default = ["software-crypto"]
+software-crypto = ["dep:chacha20poly1305", "dep:blake2", "dep:x25519-dalek"]
+precomputed-tables = ["x25519-dalek?/precomputed-tables"]
+alloc = ["managed/alloc"]
+std = ["alloc", "managed/std"]
+
+[dependencies]
+zerocopy.workspace = true
+managed.workspace = true
+subtle.workspace = true
+zeroize.workspace = true
+
+chacha20poly1305 = { workspace = true, optional = true }
+blake2 = { workspace = true, optional = true }
+x25519-dalek = { workspace = true, optional = true }

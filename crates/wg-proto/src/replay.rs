@@ -1,0 +1,124 @@
+//! RFC 6479 sliding-window anti-replay filter.
+
+use crate::timers::REJECT_AFTER_MESSAGES;
+
+const BITS_PER_WORD: u64 = 64;
+
+/// Sliding-window anti-replay bitmap.
+///
+/// Defaults to 32 words (2048 bits, 256 bytes), matching wireguard-go.
+/// Smaller embedded targets may reduce `WORDS` (must be a power of two >= 1).
+#[derive(Debug, Clone)]
+pub struct ReplayFilter<const WORDS: usize = 32> {
+    last: u64,
+    bitmap: [u64; WORDS],
+}
+
+impl<const WORDS: usize> Default for ReplayFilter<WORDS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const WORDS: usize> ReplayFilter<WORDS> {
+    const WINDOW_BITS: u64 = (WORDS as u64 - 1) * BITS_PER_WORD;
+
+    pub const fn new() -> Self {
+        assert!(WORDS > 0 && WORDS.is_power_of_two());
+        Self {
+            last: 0,
+            bitmap: [0; WORDS],
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.last = 0;
+        self.bitmap = [0; WORDS];
+    }
+
+    /// Returns `true` if `counter` would be accepted without modifying filter state.
+    ///
+    /// Call before AEAD decryption to avoid unnecessary work; call [`Self::update`]
+    /// only after authentication succeeds.
+    pub fn check(&self, counter: u64) -> bool {
+        if counter >= REJECT_AFTER_MESSAGES {
+            return false;
+        }
+        if counter > self.last {
+            return true;
+        }
+        if self.last - counter >= Self::WINDOW_BITS && WORDS > 1 {
+            return false;
+        }
+        if WORDS == 1 && self.last - counter >= BITS_PER_WORD {
+            return false;
+        }
+        let block = (counter / BITS_PER_WORD) as usize & (WORDS - 1);
+        let bit = 1u64 << (counter & (BITS_PER_WORD - 1));
+        (self.bitmap[block] & bit) == 0
+    }
+
+    /// Records `counter` as seen. Must only be called after AEAD verification succeeds.
+    pub fn update(&mut self, counter: u64) -> bool {
+        if !self.check(counter) {
+            return false;
+        }
+        let index = counter / BITS_PER_WORD;
+        let last_index = self.last / BITS_PER_WORD;
+
+        if counter > self.last {
+            let diff = index - last_index;
+            if diff >= WORDS as u64 {
+                self.bitmap = [0; WORDS];
+            } else {
+                for i in 1..=diff {
+                    let slot = ((last_index + i) as usize) & (WORDS - 1);
+                    self.bitmap[slot] = 0;
+                }
+            }
+            self.last = counter;
+        }
+
+        let block = (index as usize) & (WORDS - 1);
+        let bit = 1u64 << (counter & (BITS_PER_WORD - 1));
+        self.bitmap[block] |= bit;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_sequential_and_rejects_duplicates() {
+        let mut f = ReplayFilter::<32>::new();
+        assert!(f.update(0));
+        assert!(!f.update(0));
+        assert!(f.update(1));
+        assert!(f.update(5));
+        assert!(f.update(3));
+        assert!(!f.update(3));
+    }
+
+    #[test]
+    fn enforces_window_and_limit() {
+        let mut f = ReplayFilter::<32>::new();
+        let window = 31 * 64;
+        assert!(f.update(window + 10));
+        assert!(!f.check(10));
+        assert!(f.check(11));
+        assert!(f.update(11));
+        assert!(!f.check(REJECT_AFTER_MESSAGES));
+    }
+
+    #[test]
+    fn large_jump_clears_bitmap() {
+        let mut f = ReplayFilter::<4>::new();
+        assert!(f.update(1));
+        assert!(f.update(10_000));
+        assert!(!f.check(1));
+        assert!(f.update(9_999));
+        assert!(!f.update(9_999));
+    }
+}

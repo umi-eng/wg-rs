@@ -1,0 +1,381 @@
+//! Noise_IKpsk2 handshake protocol for WireGuard.
+
+use crate::{
+    cookie::{CookieState, compute_mac1, compute_mac2},
+    crypto::{Crypto, CryptoError, PublicKey, Random, SecretKey, ct_eq, kdf1, kdf2, kdf3},
+    time::{Instant, Tai64n},
+    wire::{
+        HandshakeInitiation, HandshakeResponse, MSG_HANDSHAKE_INITIATION, MSG_HANDSHAKE_RESPONSE,
+    },
+};
+use zerocopy::byteorder::little_endian::U32;
+use zeroize::Zeroize;
+
+pub const CONSTRUCTION: &[u8] = b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
+pub const IDENTIFIER: &[u8] = b"WireGuard v1 zx2c4 Jason@zx2c4.com";
+
+/// `BLAKE2s-256(CONSTRUCTION)`.
+pub const INITIAL_CHAIN_KEY: [u8; 32] = [
+    0x60, 0xe2, 0x6d, 0xae, 0xf3, 0x27, 0xef, 0xc0, 0x2e, 0xc3, 0x35, 0xe2, 0xa0, 0x25, 0xd2, 0xd0,
+    0x16, 0xeb, 0x42, 0x06, 0xf8, 0x72, 0x77, 0xf5, 0x2d, 0x38, 0xd1, 0x98, 0x8b, 0x78, 0xcd, 0x36,
+];
+
+/// `BLAKE2s-256(INITIAL_CHAIN_KEY || IDENTIFIER)`.
+pub const INITIAL_HASH: [u8; 32] = [
+    0x22, 0x11, 0xb3, 0x61, 0x08, 0x1a, 0xc5, 0x66, 0x69, 0x12, 0x43, 0xdb, 0x45, 0x8a, 0xd5, 0x32,
+    0x2d, 0x9c, 0x6c, 0x66, 0x22, 0x93, 0xe8, 0xb7, 0x0e, 0xe1, 0x9c, 0x65, 0xba, 0x07, 0x9e, 0xf3,
+];
+
+const ZERO_NONCE: [u8; 12] = [0u8; 12];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeError {
+    InvalidMac1,
+    Crypto(CryptoError),
+    UnknownPeer,
+    ReplayTimestamp,
+    UnexpectedResponse,
+}
+
+impl From<CryptoError> for HandshakeError {
+    fn from(err: CryptoError) -> Self {
+        Self::Crypto(err)
+    }
+}
+
+/// Active initiator handshake state awaiting a Handshake Response.
+pub struct PendingInitiation {
+    pub chaining_key: [u8; 32],
+    pub hash: [u8; 32],
+    pub ephemeral_private: [u8; 32],
+    pub local_index: u32,
+    pub created_at: Instant,
+}
+
+impl Drop for PendingInitiation {
+    fn drop(&mut self) {
+        self.chaining_key.zeroize();
+        self.hash.zeroize();
+        self.ephemeral_private.zeroize();
+    }
+}
+
+/// Intermediate state after decrypting `encrypted_static` on the responder side.
+pub struct ParsedInitiation {
+    pub chaining_key: [u8; 32],
+    pub hash: [u8; 32],
+    pub remote_ephemeral: [u8; 32],
+    pub remote_static: PublicKey,
+    pub remote_index: u32,
+    pub encrypted_timestamp: [u8; 28],
+}
+
+impl Drop for ParsedInitiation {
+    fn drop(&mut self) {
+        self.chaining_key.zeroize();
+        self.hash.zeroize();
+        self.remote_ephemeral.zeroize();
+        self.encrypted_timestamp.zeroize();
+    }
+}
+
+/// Transport keys derived at handshake completion.
+pub struct TransportKeys {
+    pub send_key: [u8; 32],
+    pub recv_key: [u8; 32],
+}
+
+impl Drop for TransportKeys {
+    fn drop(&mut self) {
+        self.send_key.zeroize();
+        self.recv_key.zeroize();
+    }
+}
+
+/// Builds a Handshake Initiation message and returns the pending initiator state.
+#[allow(clippy::too_many_arguments)]
+pub fn create_initiation<C: Crypto>(
+    crypto: &mut C,
+    rng: &mut impl Random,
+    local_public: &PublicKey,
+    remote_public: &PublicKey,
+    static_dh: &[u8; 32],
+    remote_mac1_key: &[u8; 32],
+    cookie_state: &mut CookieState,
+    local_index: u32,
+    tai64n: Tai64n,
+    now: Instant,
+    out: &mut HandshakeInitiation,
+) -> Result<PendingInitiation, HandshakeError> {
+    let mut c = INITIAL_CHAIN_KEY;
+    let mut h = crypto.blake2s_256(&[&INITIAL_HASH, remote_public.as_bytes()]);
+
+    let mut ephemeral_private = [0u8; 32];
+    rng.fill_bytes(&mut ephemeral_private);
+    let ephemeral_public = crypto.public_key(&ephemeral_private);
+
+    c = kdf1(crypto, &c, &ephemeral_public);
+    h = crypto.blake2s_256(&[&h, &ephemeral_public]);
+
+    let mut ss = crypto.dh(&ephemeral_private, remote_public.as_bytes())?;
+    let (new_c, mut k) = kdf2(crypto, &c, &ss);
+    ss.zeroize();
+    c = new_c;
+
+    let mut enc_static = [0u8; 48];
+    enc_static[..32].copy_from_slice(local_public.as_bytes());
+    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h, &mut enc_static[..32]);
+    enc_static[32..48].copy_from_slice(&tag);
+    k.zeroize();
+    h = crypto.blake2s_256(&[&h, &enc_static]);
+
+    let (new_c, mut k) = kdf2(crypto, &c, static_dh);
+    c = new_c;
+
+    let mut enc_ts = [0u8; 28];
+    enc_ts[..12].copy_from_slice(tai64n.as_bytes());
+    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h, &mut enc_ts[..12]);
+    enc_ts[12..28].copy_from_slice(&tag);
+    k.zeroize();
+    h = crypto.blake2s_256(&[&h, &enc_ts]);
+
+    out.msg_type = MSG_HANDSHAKE_INITIATION;
+    out.reserved = [0; 3];
+    out.sender_index = U32::new(local_index);
+    out.unencrypted_ephemeral = ephemeral_public;
+    out.encrypted_static = enc_static;
+    out.encrypted_timestamp = enc_ts;
+    out.mac1 = [0; 16];
+    out.mac2 = [0; 16];
+
+    let mac1 = compute_mac1(crypto, remote_mac1_key, out.mac1_input());
+    out.mac1 = mac1;
+    cookie_state.set_last_mac1(mac1);
+
+    if let Some(cookie) = cookie_state.valid_cookie(now) {
+        out.mac2 = compute_mac2(crypto, cookie, out.mac2_input());
+    }
+
+    Ok(PendingInitiation {
+        chaining_key: c,
+        hash: h,
+        ephemeral_private,
+        local_index,
+        created_at: now,
+    })
+}
+
+/// Validates MAC1 and decrypts the initiator's static public key.
+///
+/// The caller uses `ParsedInitiation::remote_static` to look up the peer before
+/// calling [`finish_consume_initiation`].
+pub fn begin_consume_initiation<C: Crypto>(
+    crypto: &mut C,
+    local_private: &SecretKey,
+    local_public: &PublicKey,
+    local_mac1_key: &[u8; 32],
+    msg: &HandshakeInitiation,
+) -> Result<ParsedInitiation, HandshakeError> {
+    let expected_mac1 = compute_mac1(crypto, local_mac1_key, msg.mac1_input());
+    if !ct_eq(&expected_mac1, &msg.mac1) {
+        return Err(HandshakeError::InvalidMac1);
+    }
+
+    let mut c = INITIAL_CHAIN_KEY;
+    let mut h = crypto.blake2s_256(&[&INITIAL_HASH, local_public.as_bytes()]);
+
+    c = kdf1(crypto, &c, &msg.unencrypted_ephemeral);
+    h = crypto.blake2s_256(&[&h, &msg.unencrypted_ephemeral]);
+
+    let mut ss = crypto.dh(local_private.as_bytes(), &msg.unencrypted_ephemeral)?;
+    let (new_c, mut k) = kdf2(crypto, &c, &ss);
+    ss.zeroize();
+    c = new_c;
+
+    let mut remote_static = [0u8; 32];
+    remote_static.copy_from_slice(&msg.encrypted_static[..32]);
+    let mut tag = [0u8; 16];
+    tag.copy_from_slice(&msg.encrypted_static[32..48]);
+
+    let decrypt_res = crypto.aead_decrypt_in_place(&k, &ZERO_NONCE, &h, &mut remote_static, &tag);
+    k.zeroize();
+    decrypt_res?;
+
+    h = crypto.blake2s_256(&[&h, &msg.encrypted_static]);
+
+    Ok(ParsedInitiation {
+        chaining_key: c,
+        hash: h,
+        remote_ephemeral: msg.unencrypted_ephemeral,
+        remote_static: PublicKey(remote_static),
+        remote_index: msg.sender_index.get(),
+        encrypted_timestamp: msg.encrypted_timestamp,
+    })
+}
+
+/// Verifies the initiator's TAI64N timestamp against `last_timestamp` and advances Noise state.
+pub fn finish_consume_initiation<C: Crypto>(
+    crypto: &mut C,
+    parsed: &mut ParsedInitiation,
+    static_dh: &[u8; 32],
+    last_timestamp: &Tai64n,
+) -> Result<Tai64n, HandshakeError> {
+    let (new_c, mut k) = kdf2(crypto, &parsed.chaining_key, static_dh);
+    parsed.chaining_key = new_c;
+
+    let mut ts_bytes = [0u8; 12];
+    ts_bytes.copy_from_slice(&parsed.encrypted_timestamp[..12]);
+    let mut tag = [0u8; 16];
+    tag.copy_from_slice(&parsed.encrypted_timestamp[12..28]);
+
+    let decrypt_res =
+        crypto.aead_decrypt_in_place(&k, &ZERO_NONCE, &parsed.hash, &mut ts_bytes, &tag);
+    k.zeroize();
+    decrypt_res?;
+
+    let ts = Tai64n(ts_bytes);
+    if !ts.is_newer_than(last_timestamp) {
+        return Err(HandshakeError::ReplayTimestamp);
+    }
+
+    parsed.hash = crypto.blake2s_256(&[&parsed.hash, &parsed.encrypted_timestamp]);
+    Ok(ts)
+}
+
+/// Builds a Handshake Response message and derives the responder's transport keys.
+#[allow(clippy::too_many_arguments)]
+pub fn create_response<C: Crypto>(
+    crypto: &mut C,
+    rng: &mut impl Random,
+    parsed: &ParsedInitiation,
+    preshared_key: &SecretKey,
+    remote_mac1_key: &[u8; 32],
+    cookie_state: &mut CookieState,
+    local_index: u32,
+    now: Instant,
+    out: &mut HandshakeResponse,
+) -> Result<TransportKeys, HandshakeError> {
+    let mut c = parsed.chaining_key;
+    let mut h = parsed.hash;
+
+    let mut ephemeral_private = [0u8; 32];
+    rng.fill_bytes(&mut ephemeral_private);
+    let ephemeral_public = crypto.public_key(&ephemeral_private);
+
+    c = kdf1(crypto, &c, &ephemeral_public);
+    h = crypto.blake2s_256(&[&h, &ephemeral_public]);
+
+    let mut ss_ee = crypto.dh(&ephemeral_private, &parsed.remote_ephemeral)?;
+    c = kdf1(crypto, &c, &ss_ee);
+    ss_ee.zeroize();
+
+    let mut ss_es = crypto.dh(&ephemeral_private, parsed.remote_static.as_bytes())?;
+    c = kdf1(crypto, &c, &ss_es);
+    ss_es.zeroize();
+    ephemeral_private.zeroize();
+
+    let (new_c, mut tau, mut k) = kdf3(crypto, &c, preshared_key.as_bytes());
+    c = new_c;
+    h = crypto.blake2s_256(&[&h, &tau]);
+    tau.zeroize();
+
+    let mut empty = [];
+    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h, &mut empty);
+    k.zeroize();
+
+    out.msg_type = MSG_HANDSHAKE_RESPONSE;
+    out.reserved = [0; 3];
+    out.sender_index = U32::new(local_index);
+    out.receiver_index = U32::new(parsed.remote_index);
+    out.unencrypted_ephemeral = ephemeral_public;
+    out.encrypted_nothing = tag;
+    out.mac1 = [0; 16];
+    out.mac2 = [0; 16];
+
+    let mac1 = compute_mac1(crypto, remote_mac1_key, out.mac1_input());
+    out.mac1 = mac1;
+    cookie_state.set_last_mac1(mac1);
+
+    if let Some(cookie) = cookie_state.valid_cookie(now) {
+        out.mac2 = compute_mac2(crypto, cookie, out.mac2_input());
+    }
+
+    // Responder: recv_key = T_i_send, send_key = T_r_send.
+    let (t_i_send, t_r_send) = kdf2(crypto, &c, &[]);
+    c.zeroize();
+    h.zeroize();
+
+    Ok(TransportKeys {
+        send_key: t_r_send,
+        recv_key: t_i_send,
+    })
+}
+
+/// Validates a Handshake Response against the initiator's pending state and derives transport keys.
+pub fn consume_response<C: Crypto>(
+    crypto: &mut C,
+    local_private: &SecretKey,
+    local_mac1_key: &[u8; 32],
+    preshared_key: &SecretKey,
+    pending: &PendingInitiation,
+    msg: &HandshakeResponse,
+) -> Result<TransportKeys, HandshakeError> {
+    let expected_mac1 = compute_mac1(crypto, local_mac1_key, msg.mac1_input());
+    if !ct_eq(&expected_mac1, &msg.mac1) {
+        return Err(HandshakeError::InvalidMac1);
+    }
+    if msg.receiver_index.get() != pending.local_index {
+        return Err(HandshakeError::UnexpectedResponse);
+    }
+
+    let mut c = pending.chaining_key;
+    let mut h = pending.hash;
+
+    c = kdf1(crypto, &c, &msg.unencrypted_ephemeral);
+    h = crypto.blake2s_256(&[&h, &msg.unencrypted_ephemeral]);
+
+    let mut ss_ee = crypto.dh(&pending.ephemeral_private, &msg.unencrypted_ephemeral)?;
+    c = kdf1(crypto, &c, &ss_ee);
+    ss_ee.zeroize();
+
+    let mut ss_se = crypto.dh(local_private.as_bytes(), &msg.unencrypted_ephemeral)?;
+    c = kdf1(crypto, &c, &ss_se);
+    ss_se.zeroize();
+
+    let (new_c, mut tau, mut k) = kdf3(crypto, &c, preshared_key.as_bytes());
+    c = new_c;
+    h = crypto.blake2s_256(&[&h, &tau]);
+    tau.zeroize();
+
+    let mut empty = [];
+    let decrypt_res =
+        crypto.aead_decrypt_in_place(&k, &ZERO_NONCE, &h, &mut empty, &msg.encrypted_nothing);
+    k.zeroize();
+    decrypt_res?;
+
+    // Initiator: send_key = T_i_send, recv_key = T_r_send.
+    let (t_i_send, t_r_send) = kdf2(crypto, &c, &[]);
+    c.zeroize();
+    h.zeroize();
+
+    Ok(TransportKeys {
+        send_key: t_i_send,
+        recv_key: t_r_send,
+    })
+}
+
+#[cfg(all(test, feature = "software-crypto"))]
+mod tests {
+    use super::*;
+    use crate::crypto::SoftwareCrypto;
+
+    #[test]
+    fn initial_constants_match_blake2s() {
+        let mut c = SoftwareCrypto;
+        assert_eq!(c.blake2s_256(&[CONSTRUCTION]), INITIAL_CHAIN_KEY);
+        assert_eq!(
+            c.blake2s_256(&[&INITIAL_CHAIN_KEY, IDENTIFIER]),
+            INITIAL_HASH
+        );
+    }
+}

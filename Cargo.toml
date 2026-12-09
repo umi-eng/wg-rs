@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/wg-proto",
+    "crates/wg-interop",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+wg-proto = { path = "crates/wg-proto" }
+zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
+managed = { version = "0.8", default-features = false }
+subtle = { version = "2.6", default-features = false }
+zeroize = { version = "1.8", default-features = false }
+chacha20poly1305 = { version = "0.11", default-features = false }
+blake2 = { version = "0.11", default-features = false }
+x25519-dalek = { version = "3.0", default-features = false, features = ["static_secrets", "zeroize"] }
