@@ -270,7 +270,9 @@ fn loopback_udp_interop_with_boringtun() {
     let mut bt_out = [0u8; 2048];
     let (n, src) = bt_sock.recv_from(&mut rx).unwrap();
     assert_eq!(src, wg_addr);
-    let TunnResult::WriteToNetwork(resp) = bt.decapsulate(Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), &rx[..n], &mut bt_out) else {
+    let TunnResult::WriteToNetwork(resp) =
+        bt.decapsulate(Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), &rx[..n], &mut bt_out)
+    else {
         panic!("expected boringtun handshake response");
     };
     bt_sock.send_to(resp, wg_addr).unwrap();
@@ -280,7 +282,10 @@ fn loopback_udp_interop_with_boringtun() {
 
     // 4. boringtun receives keepalive.
     let (n, _) = bt_sock.recv_from(&mut rx).unwrap();
-    assert!(matches!(bt.decapsulate(None, &rx[..n], &mut bt_out), TunnResult::Done));
+    assert!(matches!(
+        bt.decapsulate(None, &rx[..n], &mut bt_out),
+        TunnResult::Done
+    ));
 
     // 5. Exchange real encrypted IPv4 packets over loopback UDP.
     let msg = make_ipv4(

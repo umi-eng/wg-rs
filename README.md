@@ -23,6 +23,12 @@
 
 ```sh
 cargo test --workspace
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo check -p wg-proto --target thumbv7em-none-eabihf
 cargo check -p wg-proto --target thumbv6m-none-eabi --no-default-features
 ```
+
+CI (`.github/workflows/ci.yml`) enforces formatting and runs clippy on both stable and the
+workspace MSRV (`rust-version` in `Cargo.toml`), including the `no_std`
+`--no-default-features` configuration.
