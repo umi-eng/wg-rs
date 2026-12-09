@@ -199,3 +199,172 @@ impl CookieGenerator {
         cookie.zeroize();
     }
 }
+
+#[cfg(all(test, feature = "software-crypto"))]
+mod tests {
+    use super::*;
+    use crate::crypto::SoftwareCrypto;
+    use crate::time::Duration;
+    use crate::wire::COOKIE_REPLY_SIZE;
+
+    struct TestRng(u64);
+
+    impl Random for TestRng {
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            for byte in dest.iter_mut() {
+                self.0 = self
+                    .0
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                *byte = (self.0 >> 33) as u8;
+            }
+        }
+    }
+
+    const MAC1: [u8; 16] = [0x11; 16];
+    const SRC: &[u8] = b"10.0.0.2:51820";
+    const OTHER_SRC: &[u8] = b"10.0.0.3:51820";
+
+    #[test]
+    fn key_derivation_and_macs_use_wireguard_labels() {
+        let mut crypto = SoftwareCrypto;
+        let public = [0x77u8; 32];
+
+        assert_eq!(
+            derive_mac1_key(&mut crypto, &public),
+            crypto.blake2s_256(&[LABEL_MAC1, &public])
+        );
+        assert_eq!(
+            derive_cookie_key(&mut crypto, &public),
+            crypto.blake2s_256(&[LABEL_COOKIE, &public])
+        );
+        assert_ne!(
+            derive_mac1_key(&mut crypto, &public),
+            derive_cookie_key(&mut crypto, &public)
+        );
+
+        let key = [0x88u8; 32];
+        let msg = [0x99u8; 60];
+        assert_eq!(
+            compute_mac1(&mut crypto, &key, &msg),
+            crypto.blake2s_mac_128(&key, &[&msg])
+        );
+        let cookie = [0xAAu8; 16];
+        assert_eq!(
+            compute_mac2(&mut crypto, &cookie, &msg),
+            crypto.blake2s_mac_128(&cookie, &[&msg])
+        );
+    }
+
+    #[test]
+    fn cookie_round_trip_expires_after_lifetime() {
+        let mut crypto = SoftwareCrypto;
+        let remote_public = crypto.public_key(&[0x22u8; 32]);
+        let cookie_key = derive_cookie_key(&mut crypto, &remote_public);
+        let now = Instant::from_secs(1_000);
+        let mut rng = TestRng(7);
+        let mut generator = CookieGenerator::new(&mut crypto, &remote_public);
+
+        let mut reply_buf = [0u8; COOKIE_REPLY_SIZE];
+        let reply = CookieReply::from_bytes_mut(&mut reply_buf).unwrap();
+        generator.create_reply(&mut crypto, &mut rng, 42, &MAC1, SRC, now, reply);
+        assert_eq!(reply.msg_type, MSG_COOKIE_REPLY);
+        assert_eq!(reply.reserved, [0; 3]);
+        assert_eq!(reply.receiver_index.get(), 42);
+        assert_ne!(reply.encrypted_cookie, [0u8; 32]);
+
+        let mut state = CookieState::new();
+        assert_eq!(state.valid_cookie(now), None, "no cookie before any reply");
+        state.set_last_mac1(MAC1);
+        assert_eq!(state.valid_cookie(now), None, "mac1 alone is not a cookie");
+
+        state
+            .consume_reply(&mut crypto, &cookie_key, reply, now)
+            .unwrap();
+        let cookie = *state.valid_cookie(now).unwrap();
+        assert_ne!(cookie, [0u8; 16]);
+        assert_eq!(
+            state.valid_cookie(now.saturating_add(COOKIE_LIFETIME)),
+            None
+        );
+        assert!(
+            state
+                .valid_cookie(
+                    now.saturating_add(COOKIE_LIFETIME)
+                        .saturating_add(Duration(1))
+                )
+                .is_none()
+        );
+
+        // The decrypted cookie is the one the generator MACs with.
+        let msg = [0x5Au8; 44];
+        let expected = compute_mac2(&mut crypto, &cookie, &msg);
+        assert!(generator.verify_mac2(&mut crypto, &mut rng, &msg, &expected, SRC, now));
+        assert!(!generator.verify_mac2(&mut crypto, &mut rng, &msg, &expected, OTHER_SRC, now));
+
+        let mut wrong_mac2 = expected;
+        wrong_mac2[0] ^= 0x01;
+        assert!(!generator.verify_mac2(&mut crypto, &mut rng, &msg, &wrong_mac2, SRC, now));
+
+        // The secret rotates, invalidating previously issued cookies.
+        let later = now.saturating_add(COOKIE_SECRET_MAX_AGE);
+        assert!(!generator.verify_mac2(&mut crypto, &mut rng, &msg, &expected, SRC, later));
+    }
+
+    #[test]
+    fn verify_mac2_fails_before_a_secret_is_established() {
+        let mut crypto = SoftwareCrypto;
+        let remote_public = crypto.public_key(&[0x22u8; 32]);
+        let mut generator = CookieGenerator::new(&mut crypto, &remote_public);
+        let mut rng = TestRng(3);
+        let msg = [0x5Au8; 44];
+
+        assert!(!generator.verify_mac2(&mut crypto, &mut rng, &msg, &[0u8; 16], SRC, Instant(0)));
+    }
+
+    #[test]
+    fn consume_reply_rejects_missing_mac1_wrong_key_and_tampering() {
+        let mut crypto = SoftwareCrypto;
+        let remote_public = crypto.public_key(&[0x22u8; 32]);
+        let cookie_key = derive_cookie_key(&mut crypto, &remote_public);
+        let now = Instant::from_secs(10);
+        let mut rng = TestRng(11);
+        let mut generator = CookieGenerator::new(&mut crypto, &remote_public);
+
+        let mut reply_buf = [0u8; COOKIE_REPLY_SIZE];
+        let reply = CookieReply::from_bytes_mut(&mut reply_buf).unwrap();
+        generator.create_reply(&mut crypto, &mut rng, 1, &MAC1, SRC, now, reply);
+
+        // Without a recorded MAC1 there is nothing to bind the cookie to.
+        let mut state = CookieState::new();
+        assert_eq!(
+            state.consume_reply(&mut crypto, &cookie_key, reply, now),
+            Err(CryptoError::DecryptionFailed)
+        );
+
+        // A different cookie key fails authentication.
+        state.set_last_mac1(MAC1);
+        assert_eq!(
+            state.consume_reply(&mut crypto, &[0xFFu8; 32], reply, now),
+            Err(CryptoError::DecryptionFailed)
+        );
+
+        // Tampering with the encrypted cookie is detected.
+        reply.encrypted_cookie[0] ^= 0x01;
+        assert_eq!(
+            state.consume_reply(&mut crypto, &cookie_key, reply, now),
+            Err(CryptoError::DecryptionFailed)
+        );
+        assert_eq!(state.valid_cookie(now), None);
+
+        // A consumed reply cannot be replayed because last_mac1 is cleared.
+        reply.encrypted_cookie[0] ^= 0x01;
+        state
+            .consume_reply(&mut crypto, &cookie_key, reply, now)
+            .unwrap();
+        assert_eq!(
+            state.consume_reply(&mut crypto, &cookie_key, reply, now),
+            Err(CryptoError::DecryptionFailed)
+        );
+    }
+}

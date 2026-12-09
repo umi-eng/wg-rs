@@ -125,6 +125,24 @@ pub fn longest_match(allowed: &[AllowedIp], ip: IpAddr) -> Option<u8> {
 mod tests {
     use super::*;
 
+    fn ipv4_total(total_len: u16) -> [u8; 40] {
+        let mut buf = [0u8; 40];
+        buf[0] = 0x45;
+        buf[2..4].copy_from_slice(&total_len.to_be_bytes());
+        buf[12..16].copy_from_slice(&[10, 0, 0, 1]);
+        buf[16..20].copy_from_slice(&[10, 0, 0, 2]);
+        buf
+    }
+
+    fn ipv6_payload_len(payload_len: u16) -> [u8; 64] {
+        let mut buf = [0u8; 64];
+        buf[0] = 0x60;
+        buf[4..6].copy_from_slice(&payload_len.to_be_bytes());
+        buf[8..24].copy_from_slice(&Ipv6Addr::new(0xfd00, 1, 2, 3, 4, 5, 6, 7).octets());
+        buf[24..40].copy_from_slice(&Ipv6Addr::new(0xfd00, 8, 9, 10, 11, 12, 13, 14).octets());
+        buf
+    }
+
     #[test]
     fn cidr_matching_v4_and_v6() {
         let net = AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 0), 24);
@@ -138,5 +156,109 @@ mod tests {
         let v6 = AllowedIp::v6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0), 16);
         assert!(v6.matches(IpAddr::V6(Ipv6Addr::new(0xfd00, 1, 2, 3, 4, 5, 6, 7))));
         assert!(!v6.matches(IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1))));
+    }
+
+    #[test]
+    fn prefix_lengths_are_clamped_to_address_width() {
+        assert_eq!(AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 0), 99).prefix_len, 32);
+        assert_eq!(AllowedIp::v6(Ipv6Addr::LOCALHOST, 200).prefix_len, 128);
+
+        let host = AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 1), 99);
+        assert!(host.matches(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
+        assert!(!host.matches(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))));
+
+        let any_v6 = AllowedIp::v6(Ipv6Addr::UNSPECIFIED, 0);
+        assert!(any_v6.matches(IpAddr::V6(Ipv6Addr::new(1, 2, 3, 4, 5, 6, 7, 8))));
+        assert!(!any_v6.matches(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    }
+
+    #[test]
+    fn longest_match_prefers_the_most_specific_prefix() {
+        let allowed = [
+            AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 0), 8),
+            AllowedIp::v4(Ipv4Addr::new(10, 1, 0, 0), 16),
+            AllowedIp::v4(Ipv4Addr::new(10, 1, 2, 0), 24),
+        ];
+
+        assert_eq!(
+            longest_match(&allowed, IpAddr::V4(Ipv4Addr::new(10, 1, 2, 9))),
+            Some(24)
+        );
+        assert_eq!(
+            longest_match(&allowed, IpAddr::V4(Ipv4Addr::new(10, 1, 9, 9))),
+            Some(16)
+        );
+        assert_eq!(
+            longest_match(&allowed, IpAddr::V4(Ipv4Addr::new(10, 9, 9, 9))),
+            Some(8)
+        );
+        assert_eq!(
+            longest_match(&allowed, IpAddr::V4(Ipv4Addr::new(11, 0, 0, 1))),
+            None
+        );
+        assert_eq!(longest_match(&[], IpAddr::V4(Ipv4Addr::LOCALHOST)), None);
+    }
+
+    #[test]
+    fn parse_inner_ip_rejects_short_and_malformed_packets() {
+        assert_eq!(
+            parse_inner_ip(&[]).err(),
+            Some(RoutingError::PacketTooShort)
+        );
+
+        let v4 = ipv4_total(20);
+        assert_eq!(
+            parse_inner_ip(&v4[..19]).err(),
+            Some(RoutingError::PacketTooShort)
+        );
+        assert_eq!(
+            parse_inner_ip(&ipv4_total(19)).err(),
+            Some(RoutingError::InvalidTotalLength)
+        );
+        // The IP total length must not exceed the actual buffer.
+        assert_eq!(
+            parse_inner_ip(&ipv4_total(41)).err(),
+            Some(RoutingError::InvalidTotalLength)
+        );
+
+        let v6 = ipv6_payload_len(24);
+        assert_eq!(
+            parse_inner_ip(&v6[..39]).err(),
+            Some(RoutingError::PacketTooShort)
+        );
+        assert_eq!(
+            parse_inner_ip(&ipv6_payload_len(25)).err(),
+            Some(RoutingError::InvalidTotalLength)
+        );
+
+        let mut unknown = v4;
+        unknown[0] = 0x70;
+        assert_eq!(
+            parse_inner_ip(&unknown).err(),
+            Some(RoutingError::UnknownIpVersion(7))
+        );
+    }
+
+    #[test]
+    fn parse_inner_ip_extracts_addresses_and_lengths() {
+        let hdr = parse_inner_ip(&ipv4_total(20)).unwrap();
+        assert_eq!(hdr.src, IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)));
+        assert_eq!(hdr.dst, IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)));
+        assert_eq!(hdr.total_len, 20);
+
+        // Trailing padding beyond the IP total length is ignored.
+        let padded = parse_inner_ip(&ipv4_total(24)).unwrap();
+        assert_eq!(padded.total_len, 24);
+
+        let hdr = parse_inner_ip(&ipv6_payload_len(24)).unwrap();
+        assert_eq!(
+            hdr.src,
+            IpAddr::V6(Ipv6Addr::new(0xfd00, 1, 2, 3, 4, 5, 6, 7))
+        );
+        assert_eq!(
+            hdr.dst,
+            IpAddr::V6(Ipv6Addr::new(0xfd00, 8, 9, 10, 11, 12, 13, 14))
+        );
+        assert_eq!(hdr.total_len, 64);
     }
 }

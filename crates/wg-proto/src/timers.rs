@@ -213,3 +213,352 @@ impl PeerTimers {
         earliest
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PERSISTENT: Duration = Duration::from_secs(25);
+    /// Dead-peer window: no authenticated reply within this time means the peer is gone.
+    const DEAD_PEER: Duration = Duration(KEEPALIVE_TIMEOUT.0 + REKEY_TIMEOUT.0);
+
+    fn t(secs: u64) -> Instant {
+        Instant::from_secs(secs)
+    }
+
+    fn after(base: Instant, dur: Duration) -> Instant {
+        base.saturating_add(dur)
+    }
+
+    #[test]
+    fn handshake_attempt_start_survives_retransmits() {
+        let mut timers = PeerTimers::new(None);
+        assert_eq!(timers.last_handshake_sent, None);
+
+        timers.on_handshake_initiated(t(0));
+        assert_eq!(timers.last_handshake_sent, Some(t(0)));
+        assert_eq!(timers.handshake_attempts_started, Some(t(0)));
+
+        // Retransmitting moves the per-packet timestamp but not the attempt window.
+        timers.on_handshake_initiated(t(5));
+        assert_eq!(timers.last_handshake_sent, Some(t(5)));
+        assert_eq!(timers.handshake_attempts_started, Some(t(0)));
+
+        timers.request_rekey();
+        assert!(timers.rekey_requested);
+        timers.on_handshake_complete();
+        assert_eq!(timers.last_handshake_sent, None);
+        assert_eq!(timers.handshake_attempts_started, None);
+        assert!(!timers.rekey_requested);
+    }
+
+    #[test]
+    fn zeroes_keys_when_handshake_attempts_run_out() {
+        let mut timers = PeerTimers::new(None);
+        timers.on_handshake_initiated(t(0));
+
+        assert_eq!(
+            timers.poll(
+                after(t(0), Duration(REKEY_ATTEMPT_TIME.0 - 1)),
+                None,
+                false,
+                0,
+                false
+            ),
+            Some(TimerAction::SendHandshakeInitiation),
+            "handshake is retransmitted while the attempt window is open"
+        );
+        assert_eq!(
+            timers.poll(after(t(0), REKEY_ATTEMPT_TIME), None, false, 0, false),
+            Some(TimerAction::ZeroKeys)
+        );
+        assert_eq!(timers.handshake_attempts_started, None);
+        assert_eq!(timers.last_handshake_sent, None);
+        assert_eq!(
+            timers.poll(
+                after(t(0), Duration(REKEY_ATTEMPT_TIME.0 * 2)),
+                None,
+                false,
+                0,
+                false
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn zeroes_keys_when_newest_session_has_expired_long_ago() {
+        let mut timers = PeerTimers::new(None);
+        let created = t(10);
+        let keep_window = Duration(REJECT_AFTER_TIME.0 * 3);
+
+        assert_eq!(
+            timers.poll(
+                after(created, Duration(keep_window.0 - 1)),
+                Some(created),
+                false,
+                0,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            timers.poll(after(created, keep_window), Some(created), false, 0, true),
+            Some(TimerAction::ZeroKeys)
+        );
+    }
+
+    #[test]
+    fn retransmits_handshake_after_rekey_timeout() {
+        let mut timers = PeerTimers::new(None);
+        timers.on_handshake_initiated(t(0));
+
+        assert_eq!(
+            timers.poll(
+                after(t(0), Duration(REKEY_TIMEOUT.0 - 1)),
+                None,
+                false,
+                0,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            timers.poll(after(t(0), REKEY_TIMEOUT), None, false, 0, false),
+            Some(TimerAction::SendHandshakeInitiation)
+        );
+    }
+
+    #[test]
+    fn requested_rekey_sends_a_handshake_immediately() {
+        let mut timers = PeerTimers::new(None);
+        timers.request_rekey();
+        assert_eq!(
+            timers.poll(t(1), None, false, 0, false),
+            Some(TimerAction::SendHandshakeInitiation)
+        );
+
+        // Once a handshake is in flight the request is no longer "due".
+        timers.on_handshake_initiated(t(1));
+        assert_eq!(timers.poll(t(2), None, false, 0, false), None);
+    }
+
+    #[test]
+    fn initiator_rekeys_by_time_and_any_side_by_message_count() {
+        let created = t(0);
+        let just_before = after(created, Duration(REKEY_AFTER_TIME.0 - 1));
+        let rekey_at = after(created, REKEY_AFTER_TIME);
+
+        let mut initiator = PeerTimers::new(None);
+        assert_eq!(
+            initiator.poll(just_before, Some(created), true, 0, true),
+            None
+        );
+        assert_eq!(
+            initiator.poll(rekey_at, Some(created), true, 0, true),
+            Some(TimerAction::SendHandshakeInitiation)
+        );
+
+        // Responders must not start a time-based rekey of their own.
+        let mut responder = PeerTimers::new(None);
+        assert_eq!(
+            responder.poll(rekey_at, Some(created), false, 0, true),
+            None
+        );
+        assert_eq!(
+            responder.poll(created, Some(created), false, REKEY_AFTER_MESSAGES, true),
+            Some(TimerAction::SendHandshakeInitiation)
+        );
+    }
+
+    #[test]
+    fn rekey_is_suppressed_while_a_handshake_is_in_flight() {
+        let mut timers = PeerTimers::new(None);
+        let created = t(0);
+        timers.on_handshake_initiated(after(created, Duration(REKEY_AFTER_TIME.0 - 1)));
+
+        // The session is old enough to rekey, but the outstanding handshake wins.
+        assert_eq!(
+            timers.poll(
+                after(created, Duration(REKEY_AFTER_TIME.0 + 1)),
+                Some(created),
+                true,
+                0,
+                true
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn detects_dead_peer_after_send_window() {
+        let created = t(0);
+
+        let mut timers = PeerTimers::new(None);
+        timers.on_data_sent(t(100), false);
+        assert_eq!(
+            timers.poll(
+                after(t(100), Duration(DEAD_PEER.0 - 1)),
+                Some(created),
+                false,
+                0,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            timers.poll(after(t(100), DEAD_PEER), Some(created), false, 0, true),
+            Some(TimerAction::SendHandshakeInitiation)
+        );
+
+        // Any authenticated traffic after the send clears dead-peer detection.
+        let mut timers = PeerTimers::new(None);
+        timers.on_data_sent(t(100), false);
+        timers.on_data_received(t(101), true);
+        assert_eq!(
+            timers.poll(after(t(101), DEAD_PEER), Some(created), false, 0, true),
+            None
+        );
+    }
+
+    #[test]
+    fn receiving_data_arms_a_passive_keepalive() {
+        let created = t(0);
+        let mut timers = PeerTimers::new(None);
+        let deadline = after(t(100), KEEPALIVE_TIMEOUT);
+
+        timers.on_data_received(t(100), false);
+        assert!(timers.need_passive_keepalive);
+        assert_eq!(timers.passive_keepalive_deadline, Some(deadline));
+
+        assert_eq!(
+            timers.poll(
+                after(t(100), Duration(KEEPALIVE_TIMEOUT.0 - 1)),
+                Some(created),
+                false,
+                0,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            timers.poll(deadline, Some(created), false, 0, true),
+            Some(TimerAction::SendKeepalive)
+        );
+        assert!(!timers.need_passive_keepalive);
+        assert_eq!(timers.passive_keepalive_deadline, None);
+
+        // Sending anything cancels a pending passive keepalive.
+        timers.on_data_received(t(120), false);
+        timers.on_data_sent(t(121), true);
+        assert!(!timers.need_passive_keepalive);
+        assert_eq!(timers.passive_keepalive_deadline, None);
+
+        // Keepalives themselves do not require a reply.
+        timers.on_data_received(t(130), true);
+        assert!(!timers.need_passive_keepalive);
+    }
+
+    #[test]
+    fn persistent_keepalive_sends_after_the_interval() {
+        let created = t(0);
+        let mut timers = PeerTimers::new(Some(PERSISTENT));
+
+        // Nothing has been sent yet, so the interval counts as elapsed.
+        assert_eq!(
+            timers.poll(created, Some(created), false, 0, true),
+            Some(TimerAction::SendKeepalive)
+        );
+
+        timers.on_data_sent(t(10), true);
+        timers.on_data_received(t(10), true);
+        assert_eq!(
+            timers.poll(
+                after(t(10), Duration(PERSISTENT.0 - 1)),
+                Some(created),
+                false,
+                0,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            timers.poll(after(t(10), PERSISTENT), Some(created), false, 0, true),
+            Some(TimerAction::SendKeepalive)
+        );
+
+        // An interval of zero disables the keepalive.
+        let mut disabled = PeerTimers::new(Some(Duration::ZERO));
+        assert_eq!(disabled.poll(t(1), Some(created), false, 0, true), None);
+    }
+
+    #[test]
+    fn persistent_keepalive_starts_a_handshake_without_a_session() {
+        let mut timers = PeerTimers::new(Some(PERSISTENT));
+        assert_eq!(
+            timers.poll(t(0), None, false, 0, false),
+            Some(TimerAction::SendHandshakeInitiation)
+        );
+
+        // While the handshake is in flight no further keepalive handshakes are due.
+        timers.on_handshake_initiated(t(0));
+        assert_eq!(timers.poll(t(0), None, false, 0, false), None);
+    }
+
+    #[test]
+    fn next_deadline_tracks_the_earliest_timer() {
+        let idle = PeerTimers::new(None);
+        assert_eq!(idle.next_deadline(None, false), None);
+
+        // Retransmit is sooner than the attempt window.
+        let mut retransmit = PeerTimers::new(None);
+        retransmit.on_handshake_initiated(t(0));
+        assert_eq!(
+            retransmit.next_deadline(None, false),
+            Some(after(t(0), REKEY_TIMEOUT))
+        );
+
+        let mut attempt = PeerTimers::new(None);
+        attempt.handshake_attempts_started = Some(t(0));
+        assert_eq!(
+            attempt.next_deadline(None, false),
+            Some(after(t(0), REKEY_ATTEMPT_TIME))
+        );
+
+        // Session timers: initiators rekey early, responders only on expiry.
+        let timers = PeerTimers::new(None);
+        assert_eq!(
+            timers.next_deadline(Some(t(10)), true),
+            Some(after(t(10), REKEY_AFTER_TIME))
+        );
+        assert_eq!(
+            timers.next_deadline(Some(t(10)), false),
+            Some(after(t(10), Duration(REJECT_AFTER_TIME.0 * 3)))
+        );
+
+        // Dead-peer detection.
+        let mut dead_peer = PeerTimers::new(None);
+        dead_peer.on_data_sent(t(20), false);
+        assert_eq!(
+            dead_peer.next_deadline(Some(t(10)), false),
+            Some(after(t(20), DEAD_PEER))
+        );
+
+        // Persistent keepalive.
+        let mut keepalive = PeerTimers::new(Some(PERSISTENT));
+        keepalive.on_data_sent(t(20), false);
+        keepalive.on_data_received(t(20), true);
+        assert_eq!(
+            keepalive.next_deadline(Some(t(10)), false),
+            Some(after(t(20), PERSISTENT))
+        );
+
+        // Passive keepalive.
+        let mut passive = PeerTimers::new(None);
+        passive.on_data_received(t(20), false);
+        assert_eq!(
+            passive.next_deadline(Some(t(10)), false),
+            Some(after(t(20), KEEPALIVE_TIMEOUT))
+        );
+    }
+}

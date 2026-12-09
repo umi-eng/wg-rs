@@ -121,4 +121,36 @@ mod tests {
         assert!(f.update(9_999));
         assert!(!f.update(9_999));
     }
+
+    #[test]
+    fn single_word_window_spans_one_word() {
+        let mut f = ReplayFilter::<1>::new();
+        assert!(f.update(100));
+        assert!(!f.check(100));
+        assert!(f.check(99));
+        // 100 - 36 == 64, which is once around the single word.
+        assert!(!f.check(36));
+        assert!(f.check(37));
+    }
+
+    #[test]
+    fn reset_clears_window_and_accepts_old_counters() {
+        let mut f = ReplayFilter::<4>::default();
+        assert!(f.update(0));
+        assert!(f.update(500));
+        assert!(!f.check(0));
+
+        f.reset();
+        assert!(f.check(0));
+        assert!(f.update(0));
+        assert!(!f.update(0));
+    }
+
+    #[test]
+    fn counters_past_reject_limit_are_refused() {
+        let mut f = ReplayFilter::<4>::new();
+        assert!(!f.check(REJECT_AFTER_MESSAGES));
+        assert!(!f.update(REJECT_AFTER_MESSAGES));
+        assert!(f.update(REJECT_AFTER_MESSAGES - 1));
+    }
 }

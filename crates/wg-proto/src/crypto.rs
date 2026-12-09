@@ -307,3 +307,170 @@ mod software {
 
 #[cfg(feature = "software-crypto")]
 pub use software::SoftwareCrypto;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_accessors_round_trip_raw_bytes() {
+        let raw = [7u8; 32];
+
+        let secret = SecretKey::from_bytes(raw);
+        assert_eq!(secret.as_bytes(), &raw);
+        assert_eq!(SecretKey::from(raw).as_bytes(), &raw);
+        assert_eq!(SecretKey::ZERO.as_bytes(), &[0u8; 32]);
+
+        let public = PublicKey::from_bytes(raw);
+        assert_eq!(public.as_bytes(), &raw);
+        assert_eq!(PublicKey::from(raw).as_bytes(), &raw);
+        assert_eq!(PublicKey::default().as_bytes(), &[0u8; 32]);
+        assert_ne!(PublicKey::from([1u8; 32]), PublicKey::from([2u8; 32]));
+    }
+
+    #[test]
+    fn ct_eq_compares_contents_and_length() {
+        assert!(ct_eq(b"", b""));
+        assert!(ct_eq(b"constant", b"constant"));
+        assert!(!ct_eq(b"constant", b"constanT"));
+        assert!(!ct_eq(b"constant", b"constan"));
+    }
+
+    #[test]
+    fn counter_nonce_is_zero_padded_little_endian() {
+        assert_eq!(counter_nonce(0), [0u8; 12]);
+
+        let nonce = counter_nonce(0x0102_0304_0506_0708);
+        assert_eq!(&nonce[..4], &[0, 0, 0, 0]);
+        assert_eq!(&nonce[4..], &0x0102_0304_0506_0708u64.to_le_bytes());
+    }
+
+    #[cfg(feature = "software-crypto")]
+    #[test]
+    fn hmac_hashes_keys_longer_than_the_block() {
+        // RFC 2104: keys longer than the block size are replaced by their hash.
+        let mut crypto = SoftwareCrypto;
+        let long_key = [0xABu8; 65];
+        let hashed_key = crypto.blake2s_256(&[&long_key]);
+        assert_eq!(
+            hmac_blake2s(&mut crypto, &long_key, &[b"payload"]),
+            hmac_blake2s(&mut crypto, &hashed_key, &[b"payload"])
+        );
+    }
+
+    #[cfg(feature = "software-crypto")]
+    #[test]
+    fn kdf_outputs_are_prefix_consistent() {
+        let mut crypto = SoftwareCrypto;
+        let key = [0x11u8; 32];
+        let input = [0x22u8; 32];
+
+        let t1 = kdf1(&mut crypto, &key, &input);
+        let (u1, u2) = kdf2(&mut crypto, &key, &input);
+        let (v1, v2, v3) = kdf3(&mut crypto, &key, &input);
+
+        // WireGuard derives T1/T2/T3 as one chain; the shorter KDFs must agree.
+        assert_eq!(t1, u1);
+        assert_eq!(t1, v1);
+        assert_eq!(u2, v2);
+        assert_ne!(u2, v3);
+        assert_ne!(t1, u2);
+    }
+
+    #[cfg(feature = "software-crypto")]
+    #[test]
+    fn software_dh_is_symmetric_and_rejects_low_order_points() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = [0x31u8; 32];
+        let priv_b = [0x32u8; 32];
+        let pub_a = crypto.public_key(&priv_a);
+        let pub_b = crypto.public_key(&priv_b);
+
+        assert_eq!(
+            crypto.dh(&priv_a, &pub_b).unwrap(),
+            crypto.dh(&priv_b, &pub_a).unwrap()
+        );
+
+        // All-zero (and other small-order) public keys yield a zero shared secret.
+        assert_eq!(crypto.dh(&priv_a, &[0u8; 32]), Err(CryptoError::InvalidKey));
+        let mut one = [0u8; 32];
+        one[0] = 1;
+        assert_eq!(crypto.dh(&priv_a, &one), Err(CryptoError::InvalidKey));
+    }
+
+    #[cfg(feature = "software-crypto")]
+    #[test]
+    fn software_hash_concatenates_inputs() {
+        let mut crypto = SoftwareCrypto;
+        assert_eq!(
+            crypto.blake2s_256(&[b"ab", b"cd", b"ef"]),
+            crypto.blake2s_256(&[b"abcdef"])
+        );
+        assert_eq!(
+            crypto.blake2s_mac_128(&[0x01u8; 16], &[b"ab", b"cd"]),
+            crypto.blake2s_mac_128(&[0x01u8; 16], &[b"abcd"])
+        );
+        assert_ne!(
+            crypto.blake2s_mac_128(&[0x01u8; 32], &[b"abcd"]),
+            crypto.blake2s_mac_128(&[0x02u8; 32], &[b"abcd"])
+        );
+    }
+
+    #[cfg(feature = "software-crypto")]
+    #[test]
+    fn software_aead_round_trip_and_authentication_failures() {
+        let mut crypto = SoftwareCrypto;
+        let key = [0x44u8; 32];
+        let nonce = counter_nonce(7);
+        let plaintext = *b"attack at dawn!!";
+
+        let mut buf = plaintext;
+        let tag = crypto.aead_encrypt_in_place(&key, &nonce, b"aad", &mut buf);
+        let ciphertext = buf;
+        assert_ne!(ciphertext, plaintext);
+
+        crypto
+            .aead_decrypt_in_place(&key, &nonce, b"aad", &mut buf, &tag)
+            .unwrap();
+        assert_eq!(buf, plaintext);
+
+        let mut tampered_tag = tag;
+        tampered_tag[0] ^= 0x01;
+        let mut buf = ciphertext;
+        assert_eq!(
+            crypto.aead_decrypt_in_place(&key, &nonce, b"aad", &mut buf, &tampered_tag),
+            Err(CryptoError::DecryptionFailed)
+        );
+
+        // The associated data is authenticated too.
+        let mut buf = ciphertext;
+        assert_eq!(
+            crypto.aead_decrypt_in_place(&key, &nonce, b"bad", &mut buf, &tag),
+            Err(CryptoError::DecryptionFailed)
+        );
+    }
+
+    #[cfg(feature = "software-crypto")]
+    #[test]
+    fn software_xaead_round_trip_and_failures() {
+        let mut crypto = SoftwareCrypto;
+        let key = [0x55u8; 32];
+        let nonce = [0x66u8; 24];
+        let plaintext = *b"cookie-cookie-12";
+
+        let mut buf = plaintext;
+        let tag = crypto.xaead_encrypt_in_place(&key, &nonce, b"mac1", &mut buf);
+        let ciphertext = buf;
+
+        crypto
+            .xaead_decrypt_in_place(&key, &nonce, b"mac1", &mut buf, &tag)
+            .unwrap();
+        assert_eq!(buf, plaintext);
+
+        let mut buf = ciphertext;
+        assert_eq!(
+            crypto.xaead_decrypt_in_place(&key, &nonce, b"bad", &mut buf, &tag),
+            Err(CryptoError::DecryptionFailed)
+        );
+    }
+}

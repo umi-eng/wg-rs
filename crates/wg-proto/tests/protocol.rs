@@ -1,3 +1,5 @@
+#![cfg(feature = "software-crypto")]
+
 use core::net::{Ipv4Addr, Ipv6Addr};
 use wg_proto::{
     AllowedIp, Crypto, DecapResult, Duration, EncapResult, HANDSHAKE_INIT_SIZE,

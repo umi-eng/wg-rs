@@ -159,3 +159,191 @@ impl<const REPLAY_WORDS: usize> Session<REPLAY_WORDS> {
         Ok(ciphertext_len)
     }
 }
+
+#[cfg(all(test, feature = "software-crypto"))]
+mod tests {
+    use super::*;
+    use crate::crypto::SoftwareCrypto;
+    use crate::time::Duration;
+
+    const SEND_KEY: [u8; 32] = [0x0a; 32];
+    const RECV_KEY: [u8; 32] = [0x0b; 32];
+
+    /// Two sessions that talk to each other (A sends with `SEND_KEY`, B receives with it).
+    fn session_pair(now: Instant) -> (Session<4>, Session<4>) {
+        (
+            Session::<4>::new(1, 2, SEND_KEY, RECV_KEY, now, true),
+            Session::<4>::new(2, 1, RECV_KEY, SEND_KEY, now, false),
+        )
+    }
+
+    #[test]
+    fn error_conversions_wrap_inner_causes() {
+        assert_eq!(
+            SessionError::from(WireError::TooShort),
+            SessionError::Wire(WireError::TooShort)
+        );
+        assert_eq!(
+            SessionError::from(CryptoError::DecryptionFailed),
+            SessionError::Crypto(CryptoError::DecryptionFailed)
+        );
+    }
+
+    #[test]
+    fn encrypt_frames_pads_and_counts_packets() {
+        let mut crypto = SoftwareCrypto;
+        let now = Instant::from_secs(1);
+        let (mut session, mut peer) = session_pair(now);
+
+        let mut buf = [0xFFu8; 64];
+        buf[TRANSPORT_HEADER_SIZE..TRANSPORT_HEADER_SIZE + 5].copy_from_slice(b"hello");
+        let len = session
+            .encrypt_in_place(&mut crypto, &mut buf, 5, now)
+            .unwrap();
+
+        assert_eq!(len, transport_packet_len(5));
+        assert_eq!(session.send_nonce, 1);
+        let header = TransportHeader::parse(&buf[..len]).unwrap();
+        assert_eq!(header.msg_type, MSG_TRANSPORT_DATA);
+        assert_eq!(header.reserved, [0; 3]);
+        assert_eq!(header.receiver_index.get(), 2);
+        assert_eq!(header.counter.get(), 0);
+
+        let plaintext_len = peer
+            .decrypt_in_place(&mut crypto, &mut buf[..len], now)
+            .unwrap();
+        assert_eq!(plaintext_len, 16);
+        assert_eq!(
+            &buf[TRANSPORT_HEADER_SIZE..TRANSPORT_HEADER_SIZE + 5],
+            b"hello"
+        );
+        // The plaintext tail was zero-padded to the 16-byte boundary.
+        assert_eq!(
+            &buf[TRANSPORT_HEADER_SIZE + 5..TRANSPORT_HEADER_SIZE + plaintext_len],
+            &[0u8; 11]
+        );
+    }
+
+    #[test]
+    fn keepalive_encrypts_to_bare_header_and_tag() {
+        let mut crypto = SoftwareCrypto;
+        let now = Instant::from_secs(1);
+        let (mut session, mut peer) = session_pair(now);
+
+        let mut buf = [0u8; TRANSPORT_OVERHEAD];
+        let len = session
+            .encrypt_in_place(&mut crypto, &mut buf, 0, now)
+            .unwrap();
+        assert_eq!(len, TRANSPORT_OVERHEAD);
+
+        let plaintext_len = peer
+            .decrypt_in_place(&mut crypto, &mut buf[..len], now)
+            .unwrap();
+        assert_eq!(plaintext_len, 0);
+    }
+
+    #[test]
+    fn encrypt_rejects_expired_exhausted_and_small_buffers() {
+        let mut crypto = SoftwareCrypto;
+        let now = Instant::from_secs(1);
+        let (mut session, _) = session_pair(now);
+
+        let mut buf = [0u8; 64];
+        assert_eq!(
+            session.encrypt_in_place(
+                &mut crypto,
+                &mut buf,
+                32,
+                now.saturating_add(REJECT_AFTER_TIME)
+            ),
+            Err(SessionError::SessionExpired)
+        );
+
+        session.send_nonce = REJECT_AFTER_MESSAGES;
+        assert_eq!(
+            session.encrypt_in_place(&mut crypto, &mut buf, 32, now),
+            Err(SessionError::NonceExhausted)
+        );
+
+        session.send_nonce = 0;
+        assert_eq!(
+            session.encrypt_in_place(&mut crypto, &mut buf[..31], 32, now),
+            Err(SessionError::BufferTooSmall)
+        );
+    }
+
+    #[test]
+    fn decrypt_rejects_expired_truncated_and_untyped_packets() {
+        let mut crypto = SoftwareCrypto;
+        let now = Instant::from_secs(1);
+        let (mut sender, mut receiver) = session_pair(now);
+
+        let mut buf = [0u8; 64];
+        let len = sender
+            .encrypt_in_place(&mut crypto, &mut buf, 0, now)
+            .unwrap();
+
+        assert_eq!(
+            receiver.decrypt_in_place(
+                &mut crypto,
+                &mut buf[..len],
+                now.saturating_add(REJECT_AFTER_TIME)
+            ),
+            Err(SessionError::SessionExpired)
+        );
+        assert_eq!(
+            receiver.decrypt_in_place(&mut crypto, &mut buf[..TRANSPORT_OVERHEAD - 1], now),
+            Err(SessionError::Wire(WireError::TooShort))
+        );
+
+        buf[0] = MSG_TRANSPORT_DATA + 1;
+        assert_eq!(
+            receiver.decrypt_in_place(&mut crypto, &mut buf[..len], now),
+            Err(SessionError::Wire(WireError::InvalidMessageType(
+                MSG_TRANSPORT_DATA + 1
+            )))
+        );
+    }
+
+    #[test]
+    fn decrypt_rejects_replays_and_tampered_ciphertext() {
+        let mut crypto = SoftwareCrypto;
+        let now = Instant::from_secs(1);
+        let (mut sender, mut receiver) = session_pair(now);
+
+        let mut buf = [0u8; 64];
+        buf[TRANSPORT_HEADER_SIZE..TRANSPORT_HEADER_SIZE + 3].copy_from_slice(b"abc");
+        let len = sender
+            .encrypt_in_place(&mut crypto, &mut buf, 3, now)
+            .unwrap();
+        let mut wire = buf;
+
+        assert_eq!(
+            receiver.decrypt_in_place(&mut crypto, &mut wire[..len], now),
+            Ok(16)
+        );
+        assert_eq!(
+            receiver.decrypt_in_place(&mut crypto, &mut wire[..len], now),
+            Err(SessionError::Replay)
+        );
+
+        // Fresh session, but flip a ciphertext byte: the AEAD tag must catch it.
+        let (_, mut receiver) = session_pair(now);
+        let mut tampered = wire;
+        tampered[TRANSPORT_HEADER_SIZE] ^= 0x01;
+        assert_eq!(
+            receiver.decrypt_in_place(&mut crypto, &mut tampered[..len], now),
+            Err(SessionError::Crypto(CryptoError::DecryptionFailed))
+        );
+    }
+
+    #[test]
+    fn expiry_boundary_is_reject_after_time() {
+        let now = Instant::from_secs(1);
+        let (session, _) = session_pair(now);
+
+        assert!(!session.is_expired(now));
+        assert!(!session.is_expired(now.saturating_add(Duration(REJECT_AFTER_TIME.0 - 1))));
+        assert!(session.is_expired(now.saturating_add(REJECT_AFTER_TIME)));
+    }
+}

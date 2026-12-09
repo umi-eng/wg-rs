@@ -257,3 +257,235 @@ pub const fn padded_len(len: usize) -> usize {
 pub const fn transport_packet_len(plaintext_len: usize) -> usize {
     TRANSPORT_OVERHEAD + padded_len(plaintext_len)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initiation_rejects_bad_length_type_and_reserved() {
+        let mut buf = [0u8; HANDSHAKE_INIT_SIZE];
+        buf[0] = MSG_HANDSHAKE_INITIATION;
+
+        let msg = HandshakeInitiation::from_bytes(&buf).unwrap();
+        assert_eq!(msg.msg_type, MSG_HANDSHAKE_INITIATION);
+        assert_eq!(msg.mac1_input().len(), HANDSHAKE_INIT_SIZE - 32);
+        assert_eq!(msg.mac2_input().len(), HANDSHAKE_INIT_SIZE - 16);
+
+        assert_eq!(
+            HandshakeInitiation::from_bytes(&buf[..HANDSHAKE_INIT_SIZE - 1]).err(),
+            Some(WireError::InvalidLength)
+        );
+        let mut long = [0u8; HANDSHAKE_INIT_SIZE + 1];
+        long[HANDSHAKE_INIT_SIZE] = MSG_HANDSHAKE_INITIATION;
+        assert_eq!(
+            HandshakeInitiation::from_bytes(&long).err(),
+            Some(WireError::InvalidLength)
+        );
+
+        buf[0] = MSG_HANDSHAKE_RESPONSE;
+        assert_eq!(
+            HandshakeInitiation::from_bytes(&buf).err(),
+            Some(WireError::InvalidMessageType(MSG_HANDSHAKE_RESPONSE))
+        );
+
+        buf[0] = MSG_HANDSHAKE_INITIATION;
+        buf[1] = 1;
+        assert_eq!(
+            HandshakeInitiation::from_bytes(&buf).err(),
+            Some(WireError::NonZeroReserved)
+        );
+    }
+
+    #[test]
+    fn initiation_from_bytes_mut_uses_fixed_prefix() {
+        assert_eq!(
+            HandshakeInitiation::from_bytes_mut(&mut [0u8; HANDSHAKE_INIT_SIZE - 1]).err(),
+            Some(WireError::TooShort)
+        );
+
+        let mut buf = [0u8; HANDSHAKE_INIT_SIZE + 4];
+        buf[0] = MSG_HANDSHAKE_INITIATION;
+        buf[HANDSHAKE_INIT_SIZE..].fill(0xFF);
+        HandshakeInitiation::from_bytes_mut(&mut buf)
+            .unwrap()
+            .sender_index
+            .set(7);
+        assert_eq!(
+            HandshakeInitiation::from_bytes(&buf[..HANDSHAKE_INIT_SIZE])
+                .unwrap()
+                .sender_index
+                .get(),
+            7
+        );
+        // Bytes beyond the fixed layout are left untouched.
+        assert_eq!(&buf[HANDSHAKE_INIT_SIZE..], &[0xFF; 4]);
+    }
+
+    #[test]
+    fn response_rejects_bad_length_type_and_reserved() {
+        let mut buf = [0u8; HANDSHAKE_RESP_SIZE];
+        buf[0] = MSG_HANDSHAKE_RESPONSE;
+        let msg = HandshakeResponse::from_bytes(&buf).unwrap();
+        assert_eq!(msg.mac1_input().len(), HANDSHAKE_RESP_SIZE - 32);
+        assert_eq!(msg.mac2_input().len(), HANDSHAKE_RESP_SIZE - 16);
+
+        assert_eq!(
+            HandshakeResponse::from_bytes(&buf[..HANDSHAKE_RESP_SIZE - 1]).err(),
+            Some(WireError::InvalidLength)
+        );
+        buf[0] = MSG_HANDSHAKE_INITIATION;
+        assert_eq!(
+            HandshakeResponse::from_bytes(&buf).err(),
+            Some(WireError::InvalidMessageType(MSG_HANDSHAKE_INITIATION))
+        );
+        buf[0] = MSG_HANDSHAKE_RESPONSE;
+        buf[3] = 9;
+        assert_eq!(
+            HandshakeResponse::from_bytes(&buf).err(),
+            Some(WireError::NonZeroReserved)
+        );
+        assert_eq!(
+            HandshakeResponse::from_bytes_mut(&mut buf[..HANDSHAKE_RESP_SIZE - 1]).err(),
+            Some(WireError::TooShort)
+        );
+        assert!(HandshakeResponse::from_bytes_mut(&mut buf).is_ok());
+    }
+
+    #[test]
+    fn cookie_reply_rejects_bad_length_type_and_reserved() {
+        let mut buf = [0u8; COOKIE_REPLY_SIZE];
+        buf[0] = MSG_COOKIE_REPLY;
+        assert!(CookieReply::from_bytes(&buf).is_ok());
+
+        assert_eq!(
+            CookieReply::from_bytes(&buf[..COOKIE_REPLY_SIZE - 1]).err(),
+            Some(WireError::InvalidLength)
+        );
+        buf[0] = MSG_TRANSPORT_DATA;
+        assert_eq!(
+            CookieReply::from_bytes(&buf).err(),
+            Some(WireError::InvalidMessageType(MSG_TRANSPORT_DATA))
+        );
+        buf[0] = MSG_COOKIE_REPLY;
+        buf[2] = 1;
+        assert_eq!(
+            CookieReply::from_bytes(&buf).err(),
+            Some(WireError::NonZeroReserved)
+        );
+        assert_eq!(
+            CookieReply::from_bytes_mut(&mut buf[..COOKIE_REPLY_SIZE - 1]).err(),
+            Some(WireError::TooShort)
+        );
+    }
+
+    #[test]
+    fn transport_header_parses_prefix_and_rejects_bad_framing() {
+        let mut buf = [0u8; TRANSPORT_OVERHEAD + 8];
+        buf[0] = MSG_TRANSPORT_DATA;
+        buf[4] = 0x11;
+        buf[5] = 0x22;
+        buf[6] = 0x33;
+        buf[7] = 0x44;
+        buf[8] = 5;
+
+        let hdr = TransportHeader::parse(&buf).unwrap();
+        assert_eq!(hdr.receiver_index.get(), 0x4433_2211);
+        assert_eq!(hdr.counter.get(), 5);
+
+        assert_eq!(
+            TransportHeader::parse(&buf[..TRANSPORT_OVERHEAD - 1]).err(),
+            Some(WireError::TooShort)
+        );
+        buf[0] = MSG_HANDSHAKE_INITIATION;
+        assert_eq!(
+            TransportHeader::parse(&buf).err(),
+            Some(WireError::InvalidMessageType(MSG_HANDSHAKE_INITIATION))
+        );
+        buf[0] = MSG_TRANSPORT_DATA;
+        buf[2] = 1;
+        assert_eq!(
+            TransportHeader::parse(&buf).err(),
+            Some(WireError::NonZeroReserved)
+        );
+    }
+
+    #[test]
+    fn transport_header_split_mut_returns_body() {
+        assert_eq!(
+            TransportHeader::split_mut(&mut [0u8; TRANSPORT_OVERHEAD - 1]).err(),
+            Some(WireError::TooShort)
+        );
+
+        let mut buf = [0u8; TRANSPORT_OVERHEAD + 16];
+        let buf_ptr = buf.as_ptr() as usize;
+        let (hdr, body) = TransportHeader::split_mut(&mut buf).unwrap();
+        hdr.receiver_index.set(3);
+        assert_eq!(body.len(), 32);
+        // The body aliases the bytes immediately after the 16-byte header.
+        assert_eq!(body.as_ptr() as usize - buf_ptr, TRANSPORT_HEADER_SIZE);
+        body[0] = 0xAA;
+
+        assert_eq!(&buf[4..8], &3u32.to_le_bytes());
+        assert_eq!(buf[TRANSPORT_HEADER_SIZE], 0xAA);
+    }
+
+    #[test]
+    fn classify_checks_reserved_type_and_length() {
+        assert_eq!(classify(&[0u8; 3]).err(), Some(WireError::TooShort));
+        assert_eq!(
+            classify(&[MSG_TRANSPORT_DATA, 0, 0, 1]).err(),
+            Some(WireError::NonZeroReserved)
+        );
+        assert_eq!(
+            classify(&[9, 0, 0, 0]).err(),
+            Some(WireError::InvalidMessageType(9))
+        );
+
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        init[0] = MSG_HANDSHAKE_INITIATION;
+        assert_eq!(classify(&init).unwrap(), PacketKind::HandshakeInitiation);
+        assert_eq!(
+            classify(&init[..HANDSHAKE_INIT_SIZE - 1]).err(),
+            Some(WireError::InvalidLength)
+        );
+
+        let mut resp = [0u8; HANDSHAKE_RESP_SIZE];
+        resp[0] = MSG_HANDSHAKE_RESPONSE;
+        assert_eq!(classify(&resp).unwrap(), PacketKind::HandshakeResponse);
+        assert_eq!(
+            classify(&resp[..HANDSHAKE_RESP_SIZE - 1]).err(),
+            Some(WireError::InvalidLength)
+        );
+
+        let mut cookie = [0u8; COOKIE_REPLY_SIZE];
+        cookie[0] = MSG_COOKIE_REPLY;
+        assert_eq!(classify(&cookie).unwrap(), PacketKind::CookieReply);
+        assert_eq!(
+            classify(&cookie[..COOKIE_REPLY_SIZE - 1]).err(),
+            Some(WireError::InvalidLength)
+        );
+
+        let mut transport = [0u8; TRANSPORT_OVERHEAD + 16];
+        transport[0] = MSG_TRANSPORT_DATA;
+        assert_eq!(classify(&transport).unwrap(), PacketKind::TransportData);
+        assert_eq!(
+            classify(&transport[..TRANSPORT_OVERHEAD - 1]).err(),
+            Some(WireError::TooShort)
+        );
+    }
+
+    #[test]
+    fn padding_rounds_up_except_for_keepalives() {
+        assert_eq!(padded_len(0), 0);
+        assert_eq!(padded_len(1), 16);
+        assert_eq!(padded_len(15), 16);
+        assert_eq!(padded_len(16), 16);
+        assert_eq!(padded_len(17), 32);
+        assert_eq!(padded_len(255), 256);
+
+        assert_eq!(transport_packet_len(0), TRANSPORT_OVERHEAD);
+        assert_eq!(transport_packet_len(1), TRANSPORT_OVERHEAD + 16);
+        assert_eq!(transport_packet_len(17), TRANSPORT_OVERHEAD + 32);
+    }
+}
