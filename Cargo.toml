@@ -8,7 +8,8 @@ members = [
 [workspace.package]
 edition = "2024"
 license = "MIT OR Apache-2.0"
-rust-version = "1.85"
+# Edition 2024 `let` chains require 1.88; keep in sync with the CI matrix.
+rust-version = "1.88"
 
 [workspace.dependencies]
 wg-proto = { path = "crates/wg-proto" }
