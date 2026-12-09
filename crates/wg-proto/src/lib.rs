@@ -15,9 +15,9 @@ pub mod timers;
 pub mod tunnel;
 pub mod wire;
 
-pub use crypto::{Crypto, CryptoError, PublicKey, Random, SecretKey};
 #[cfg(feature = "software-crypto")]
 pub use crypto::SoftwareCrypto;
+pub use crypto::{Crypto, CryptoError, PublicKey, Random, SecretKey};
 pub use managed::ManagedSlice;
 pub use peer::{Peer, PeerConfig};
 pub use routing::AllowedIp;

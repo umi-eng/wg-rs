@@ -99,7 +99,13 @@ fn borrowed_slice_tunnel_handshake_and_in_place_transport() {
     // 1. A initiates handshake.
     let mut init_buf = [0u8; HANDSHAKE_INIT_SIZE];
     let init_len = tun_a
-        .initiate_handshake(0, t0, Tai64n::from_unix(1_700_000_000, 1), &mut rng_a, &mut init_buf)
+        .initiate_handshake(
+            0,
+            t0,
+            Tai64n::from_unix(1_700_000_000, 1),
+            &mut rng_a,
+            &mut init_buf,
+        )
         .unwrap();
     assert_eq!(init_len, HANDSHAKE_INIT_SIZE);
 
@@ -158,7 +164,11 @@ fn borrowed_slice_tunnel_handshake_and_in_place_transport() {
     };
     let wire_copy = wire[..len].to_vec();
 
-    let DecapResult::InnerPacket { offset, len: out_len, .. } = tun_b
+    let DecapResult::InnerPacket {
+        offset,
+        len: out_len,
+        ..
+    } = tun_b
         .decapsulate_in_place(&mut wire[..len], b"peerA", t0, &mut rng_b, &mut unused)
         .unwrap()
     else {
@@ -180,10 +190,15 @@ fn borrowed_slice_tunnel_handshake_and_in_place_transport() {
         b"ipv6 payload!",
     );
     let mut wire6 = vec![0u8; transport_packet_len(v6.len())];
-    let EncapResult::SendPacket { len, .. } = tun_b.encapsulate(&v6, &mut wire6, t0).unwrap() else {
+    let EncapResult::SendPacket { len, .. } = tun_b.encapsulate(&v6, &mut wire6, t0).unwrap()
+    else {
         panic!("expected SendPacket");
     };
-    let DecapResult::InnerPacket { offset, len: out_len, .. } = tun_a
+    let DecapResult::InnerPacket {
+        offset,
+        len: out_len,
+        ..
+    } = tun_a
         .decapsulate_in_place(&mut wire6[..len], b"peerB", t0, &mut rng_a, &mut unused)
         .unwrap()
     else {
@@ -204,7 +219,13 @@ fn borrowed_slice_tunnel_handshake_and_in_place_transport() {
         panic!("expected SendPacket");
     };
     let err = tun_b
-        .decapsulate_in_place(&mut wire_spoof[..len], b"peerA", t0, &mut rng_b, &mut unused)
+        .decapsulate_in_place(
+            &mut wire_spoof[..len],
+            b"peerA",
+            t0,
+            &mut rng_b,
+            &mut unused,
+        )
         .unwrap_err();
     assert_eq!(err, TunnelError::DisallowedSourceIp);
 }
@@ -255,11 +276,23 @@ fn cookie_reply_under_load_and_retry() {
     // First initiation has zero MAC2 -> B replies with 64-byte CookieReply.
     let mut init1 = [0u8; HANDSHAKE_INIT_SIZE];
     tun_a
-        .initiate_handshake(0, t0, Tai64n::from_unix(1_700_000_000, 1), &mut rng_a, &mut init1)
+        .initiate_handshake(
+            0,
+            t0,
+            Tai64n::from_unix(1_700_000_000, 1),
+            &mut rng_a,
+            &mut init1,
+        )
         .unwrap();
     let mut cookie_reply = [0u8; HANDSHAKE_RESP_SIZE];
     let res = tun_b
-        .decapsulate_in_place(&mut init1, b"1.2.3.4:51820", t0, &mut rng_b, &mut cookie_reply)
+        .decapsulate_in_place(
+            &mut init1,
+            b"1.2.3.4:51820",
+            t0,
+            &mut rng_b,
+            &mut cookie_reply,
+        )
         .unwrap();
     assert_eq!(
         res,
@@ -286,7 +319,13 @@ fn cookie_reply_under_load_and_retry() {
     let mut init2 = [0u8; HANDSHAKE_INIT_SIZE];
     let t1 = Instant::from_secs(2);
     tun_a
-        .initiate_handshake(0, t1, Tai64n::from_unix(1_700_000_001, 1), &mut rng_a, &mut init2)
+        .initiate_handshake(
+            0,
+            t1,
+            Tai64n::from_unix(1_700_000_001, 1),
+            &mut rng_a,
+            &mut init2,
+        )
         .unwrap();
     let mut resp = [0u8; HANDSHAKE_RESP_SIZE];
     let res = tun_b
@@ -331,8 +370,14 @@ fn timers_drive_retransmit_and_rekey() {
     assert_eq!(ev.action, TimerAction::SendHandshakeInitiation);
 
     let mut init = [0u8; HANDSHAKE_INIT_SIZE];
-    tun.initiate_handshake(0, t0, Tai64n::from_unix(1_700_000_000, 0), &mut rng, &mut init)
-        .unwrap();
+    tun.initiate_handshake(
+        0,
+        t0,
+        Tai64n::from_unix(1_700_000_000, 0),
+        &mut rng,
+        &mut init,
+    )
+    .unwrap();
 
     // Next deadline should be t0 + 5s (REKEY_TIMEOUT).
     assert_eq!(tun.next_deadline(), Some(Instant::from_secs(105)));
