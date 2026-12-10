@@ -1,11 +1,14 @@
 //! WireGuard MAC1/MAC2 computation and DoS cookie handling.
 
-use crate::{
-    crypto::{Crypto, CryptoError, Random, ct_eq},
-    time::Instant,
-    timers::{COOKIE_LIFETIME, COOKIE_SECRET_MAX_AGE},
-    wire::{CookieReply, MSG_COOKIE_REPLY},
-};
+use crate::crypto::Crypto;
+use crate::crypto::CryptoError;
+use crate::crypto::Random;
+use crate::crypto::ct_eq;
+use crate::time::Instant;
+use crate::timers::COOKIE_LIFETIME;
+use crate::timers::COOKIE_SECRET_MAX_AGE;
+use crate::wire::CookieReply;
+use crate::wire::MSG_COOKIE_REPLY;
 use zerocopy::byteorder::little_endian::U32;
 use zeroize::Zeroize;
 
@@ -64,12 +67,7 @@ impl Drop for CookieState {
 
 impl CookieState {
     pub const fn new() -> Self {
-        Self {
-            cookie: [0; 16],
-            received_at: None,
-            last_mac1: [0; 16],
-            has_last_mac1: false,
-        }
+        Self { cookie: [0; 16], received_at: None, last_mac1: [0; 16], has_last_mac1: false }
     }
 
     pub fn set_last_mac1(&mut self, mac1: [u8; 16]) {
@@ -222,10 +220,7 @@ mod tests {
     impl Random for TestRng {
         fn fill_bytes(&mut self, dest: &mut [u8]) {
             for byte in dest.iter_mut() {
-                self.0 = self
-                    .0
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
+                self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 *byte = (self.0 >> 33) as u8;
             }
         }
@@ -248,17 +243,11 @@ mod tests {
             derive_cookie_key(&mut crypto, &public),
             crypto.blake2s_256(&[LABEL_COOKIE, &public])
         );
-        assert_ne!(
-            derive_mac1_key(&mut crypto, &public),
-            derive_cookie_key(&mut crypto, &public)
-        );
+        assert_ne!(derive_mac1_key(&mut crypto, &public), derive_cookie_key(&mut crypto, &public));
 
         let key = [0x88u8; 32];
         let msg = [0x99u8; 60];
-        assert_eq!(
-            compute_mac1(&mut crypto, &key, &msg),
-            crypto.blake2s_mac_128(&key, &[&msg])
-        );
+        assert_eq!(compute_mac1(&mut crypto, &key, &msg), crypto.blake2s_mac_128(&key, &[&msg]));
         let cookie = [0xAAu8; 16];
         assert_eq!(
             compute_mac2(&mut crypto, &cookie, &msg),
@@ -288,21 +277,13 @@ mod tests {
         state.set_last_mac1(MAC1);
         assert_eq!(state.valid_cookie(now), None, "mac1 alone is not a cookie");
 
-        state
-            .consume_reply(&mut crypto, &cookie_key, reply, now)
-            .unwrap();
+        state.consume_reply(&mut crypto, &cookie_key, reply, now).unwrap();
         let cookie = *state.valid_cookie(now).unwrap();
         assert_ne!(cookie, [0u8; 16]);
-        assert_eq!(
-            state.valid_cookie(now.saturating_add(COOKIE_LIFETIME)),
-            None
-        );
+        assert_eq!(state.valid_cookie(now.saturating_add(COOKIE_LIFETIME)), None);
         assert!(
             state
-                .valid_cookie(
-                    now.saturating_add(COOKIE_LIFETIME)
-                        .saturating_add(Duration(1))
-                )
+                .valid_cookie(now.saturating_add(COOKIE_LIFETIME).saturating_add(Duration(1)))
                 .is_none()
         );
 
@@ -369,9 +350,7 @@ mod tests {
 
         // A consumed reply cannot be replayed because last_mac1 is cleared.
         reply.encrypted_cookie[0] ^= 0x01;
-        state
-            .consume_reply(&mut crypto, &cookie_key, reply, now)
-            .unwrap();
+        state.consume_reply(&mut crypto, &cookie_key, reply, now).unwrap();
         assert_eq!(
             state.consume_reply(&mut crypto, &cookie_key, reply, now),
             Err(CryptoError::DecryptionFailed)

@@ -1,16 +1,22 @@
 //! Active WireGuard transport session with in-place AEAD and replay protection.
 
-use crate::{
-    crypto::{Crypto, CryptoError, counter_nonce},
-    replay::ReplayFilter,
-    time::Instant,
-    timers::{REJECT_AFTER_MESSAGES, REJECT_AFTER_TIME},
-    wire::{
-        AEAD_TAG_SIZE, MSG_TRANSPORT_DATA, TRANSPORT_HEADER_SIZE, TRANSPORT_OVERHEAD,
-        TransportHeader, WireError, padded_len, transport_packet_len,
-    },
-};
-use zerocopy::byteorder::little_endian::{U32, U64};
+use crate::crypto::Crypto;
+use crate::crypto::CryptoError;
+use crate::crypto::counter_nonce;
+use crate::replay::ReplayFilter;
+use crate::time::Instant;
+use crate::timers::REJECT_AFTER_MESSAGES;
+use crate::timers::REJECT_AFTER_TIME;
+use crate::wire::AEAD_TAG_SIZE;
+use crate::wire::MSG_TRANSPORT_DATA;
+use crate::wire::TRANSPORT_HEADER_SIZE;
+use crate::wire::TRANSPORT_OVERHEAD;
+use crate::wire::TransportHeader;
+use crate::wire::WireError;
+use crate::wire::padded_len;
+use crate::wire::transport_packet_len;
+use zerocopy::byteorder::little_endian::U32;
+use zerocopy::byteorder::little_endian::U64;
 use zeroize::Zeroize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,9 +203,7 @@ mod tests {
 
         let mut buf = [0xFFu8; 64];
         buf[TRANSPORT_HEADER_SIZE..TRANSPORT_HEADER_SIZE + 5].copy_from_slice(b"hello");
-        let len = session
-            .encrypt_in_place(&mut crypto, &mut buf, 5, now)
-            .unwrap();
+        let len = session.encrypt_in_place(&mut crypto, &mut buf, 5, now).unwrap();
 
         assert_eq!(len, transport_packet_len(5));
         assert_eq!(session.send_nonce, 1);
@@ -209,14 +213,9 @@ mod tests {
         assert_eq!(header.receiver_index.get(), 2);
         assert_eq!(header.counter.get(), 0);
 
-        let plaintext_len = peer
-            .decrypt_in_place(&mut crypto, &mut buf[..len], now)
-            .unwrap();
+        let plaintext_len = peer.decrypt_in_place(&mut crypto, &mut buf[..len], now).unwrap();
         assert_eq!(plaintext_len, 16);
-        assert_eq!(
-            &buf[TRANSPORT_HEADER_SIZE..TRANSPORT_HEADER_SIZE + 5],
-            b"hello"
-        );
+        assert_eq!(&buf[TRANSPORT_HEADER_SIZE..TRANSPORT_HEADER_SIZE + 5], b"hello");
         // The plaintext tail was zero-padded to the 16-byte boundary.
         assert_eq!(
             &buf[TRANSPORT_HEADER_SIZE + 5..TRANSPORT_HEADER_SIZE + plaintext_len],
@@ -231,14 +230,10 @@ mod tests {
         let (mut session, mut peer) = session_pair(now);
 
         let mut buf = [0u8; TRANSPORT_OVERHEAD];
-        let len = session
-            .encrypt_in_place(&mut crypto, &mut buf, 0, now)
-            .unwrap();
+        let len = session.encrypt_in_place(&mut crypto, &mut buf, 0, now).unwrap();
         assert_eq!(len, TRANSPORT_OVERHEAD);
 
-        let plaintext_len = peer
-            .decrypt_in_place(&mut crypto, &mut buf[..len], now)
-            .unwrap();
+        let plaintext_len = peer.decrypt_in_place(&mut crypto, &mut buf[..len], now).unwrap();
         assert_eq!(plaintext_len, 0);
     }
 
@@ -279,9 +274,7 @@ mod tests {
         let (mut sender, mut receiver) = session_pair(now);
 
         let mut buf = [0u8; 64];
-        let len = sender
-            .encrypt_in_place(&mut crypto, &mut buf, 0, now)
-            .unwrap();
+        let len = sender.encrypt_in_place(&mut crypto, &mut buf, 0, now).unwrap();
 
         assert_eq!(
             receiver.decrypt_in_place(
@@ -299,9 +292,7 @@ mod tests {
         buf[0] = MSG_TRANSPORT_DATA + 1;
         assert_eq!(
             receiver.decrypt_in_place(&mut crypto, &mut buf[..len], now),
-            Err(SessionError::Wire(WireError::InvalidMessageType(
-                MSG_TRANSPORT_DATA + 1
-            )))
+            Err(SessionError::Wire(WireError::InvalidMessageType(MSG_TRANSPORT_DATA + 1)))
         );
     }
 
@@ -313,15 +304,10 @@ mod tests {
 
         let mut buf = [0u8; 64];
         buf[TRANSPORT_HEADER_SIZE..TRANSPORT_HEADER_SIZE + 3].copy_from_slice(b"abc");
-        let len = sender
-            .encrypt_in_place(&mut crypto, &mut buf, 3, now)
-            .unwrap();
+        let len = sender.encrypt_in_place(&mut crypto, &mut buf, 3, now).unwrap();
         let mut wire = buf;
 
-        assert_eq!(
-            receiver.decrypt_in_place(&mut crypto, &mut wire[..len], now),
-            Ok(16)
-        );
+        assert_eq!(receiver.decrypt_in_place(&mut crypto, &mut wire[..len], now), Ok(16));
         assert_eq!(
             receiver.decrypt_in_place(&mut crypto, &mut wire[..len], now),
             Err(SessionError::Replay)
@@ -355,13 +341,8 @@ mod tests {
 
         // The legitimate first packet is still accepted afterwards.
         let mut buf = [0u8; 64];
-        let len = sender
-            .encrypt_in_place(&mut crypto, &mut buf, 4, now)
-            .unwrap();
-        assert_eq!(
-            receiver.decrypt_in_place(&mut crypto, &mut buf[..len], now),
-            Ok(16)
-        );
+        let len = sender.encrypt_in_place(&mut crypto, &mut buf, 4, now).unwrap();
+        assert_eq!(receiver.decrypt_in_place(&mut crypto, &mut buf[..len], now), Ok(16));
     }
 
     #[test]

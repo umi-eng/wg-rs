@@ -1,13 +1,23 @@
 //! Noise_IKpsk2 handshake protocol for WireGuard.
 
-use crate::{
-    cookie::{CookieState, compute_mac1, compute_mac2, verify_mac1},
-    crypto::{Crypto, CryptoError, PublicKey, Random, SecretKey, kdf1, kdf2, kdf3},
-    time::{Instant, Tai64n},
-    wire::{
-        HandshakeInitiation, HandshakeResponse, MSG_HANDSHAKE_INITIATION, MSG_HANDSHAKE_RESPONSE,
-    },
-};
+use crate::cookie::CookieState;
+use crate::cookie::compute_mac1;
+use crate::cookie::compute_mac2;
+use crate::cookie::verify_mac1;
+use crate::crypto::Crypto;
+use crate::crypto::CryptoError;
+use crate::crypto::PublicKey;
+use crate::crypto::Random;
+use crate::crypto::SecretKey;
+use crate::crypto::kdf1;
+use crate::crypto::kdf2;
+use crate::crypto::kdf3;
+use crate::time::Instant;
+use crate::time::Tai64n;
+use crate::wire::HandshakeInitiation;
+use crate::wire::HandshakeResponse;
+use crate::wire::MSG_HANDSHAKE_INITIATION;
+use crate::wire::MSG_HANDSHAKE_RESPONSE;
 use zerocopy::byteorder::little_endian::U32;
 use zeroize::Zeroize;
 
@@ -304,10 +314,7 @@ pub fn create_response<C: Crypto>(
     c.zeroize();
     h.zeroize();
 
-    Ok(TransportKeys {
-        send_key: t_r_send,
-        recv_key: t_i_send,
-    })
+    Ok(TransportKeys { send_key: t_r_send, recv_key: t_i_send })
 }
 
 /// Validates a Handshake Response against the initiator's pending state and derives transport keys.
@@ -356,18 +363,20 @@ pub fn consume_response<C: Crypto>(
     c.zeroize();
     h.zeroize();
 
-    Ok(TransportKeys {
-        send_key: t_i_send,
-        recv_key: t_r_send,
-    })
+    Ok(TransportKeys { send_key: t_i_send, recv_key: t_r_send })
 }
 
 #[cfg(all(test, feature = "software-crypto"))]
 mod tests {
     use super::*;
-    use crate::cookie::{CookieGenerator, derive_cookie_key, derive_mac1_key};
+    use crate::cookie::CookieGenerator;
+    use crate::cookie::derive_cookie_key;
+    use crate::cookie::derive_mac1_key;
     use crate::crypto::SoftwareCrypto;
-    use crate::wire::{COOKIE_REPLY_SIZE, CookieReply, HANDSHAKE_INIT_SIZE, HANDSHAKE_RESP_SIZE};
+    use crate::wire::COOKIE_REPLY_SIZE;
+    use crate::wire::CookieReply;
+    use crate::wire::HANDSHAKE_INIT_SIZE;
+    use crate::wire::HANDSHAKE_RESP_SIZE;
 
     /// Deterministic RNG that spreads successive bytes so repeated ephemeral keys differ.
     struct StepRng(u8);
@@ -390,9 +399,7 @@ mod tests {
     }
 
     fn static_dh(private: &SecretKey, public: &PublicKey) -> [u8; 32] {
-        SoftwareCrypto
-            .dh(private.as_bytes(), public.as_bytes())
-            .unwrap()
+        SoftwareCrypto.dh(private.as_bytes(), public.as_bytes()).unwrap()
     }
 
     fn mac1_key(public: &PublicKey) -> [u8; 32] {
@@ -403,10 +410,7 @@ mod tests {
     fn initial_constants_match_blake2s() {
         let mut c = SoftwareCrypto;
         assert_eq!(c.blake2s_256(&[CONSTRUCTION]), INITIAL_CHAIN_KEY);
-        assert_eq!(
-            c.blake2s_256(&[&INITIAL_CHAIN_KEY, IDENTIFIER]),
-            INITIAL_HASH
-        );
+        assert_eq!(c.blake2s_256(&[&INITIAL_CHAIN_KEY, IDENTIFIER]), INITIAL_HASH);
     }
 
     #[test]
@@ -452,10 +456,7 @@ mod tests {
         assert_eq!(pending.local_index, 111);
         assert_eq!(init.msg_type, MSG_HANDSHAKE_INITIATION);
         assert_eq!(init.sender_index.get(), 111);
-        assert_eq!(
-            init.mac1,
-            compute_mac1(&mut crypto, &mac1_b, init.mac1_input())
-        );
+        assert_eq!(init.mac1, compute_mac1(&mut crypto, &mac1_b, init.mac1_input()));
         assert_eq!(init.mac2, [0u8; 16], "no cookie means MAC2 stays zero");
 
         let mut parsed =
@@ -484,20 +485,11 @@ mod tests {
         assert_eq!(resp.msg_type, MSG_HANDSHAKE_RESPONSE);
         assert_eq!(resp.sender_index.get(), 222);
         assert_eq!(resp.receiver_index.get(), 111);
-        assert_eq!(
-            resp.mac1,
-            compute_mac1(&mut crypto, &mac1_a, resp.mac1_input())
-        );
+        assert_eq!(resp.mac1, compute_mac1(&mut crypto, &mac1_a, resp.mac1_input()));
 
-        let keys_a = consume_response(
-            &mut crypto,
-            &private_a,
-            &mac1_a,
-            &SecretKey::ZERO,
-            &pending,
-            resp,
-        )
-        .unwrap();
+        let keys_a =
+            consume_response(&mut crypto, &private_a, &mac1_a, &SecretKey::ZERO, &pending, resp)
+                .unwrap();
 
         // Each side sends with its own key and receives with the peer's.
         assert_eq!(keys_a.send_key, keys_b.recv_key);
@@ -617,15 +609,8 @@ mod tests {
         resp.receiver_index.set(pending.local_index + 1);
         resp.mac1 = compute_mac1(&mut crypto, &mac1_a, resp.mac1_input());
         assert_eq!(
-            consume_response(
-                &mut crypto,
-                &private_a,
-                &mac1_a,
-                &SecretKey::ZERO,
-                &pending,
-                resp
-            )
-            .err(),
+            consume_response(&mut crypto, &private_a, &mac1_a, &SecretKey::ZERO, &pending, resp)
+                .err(),
             Some(HandshakeError::UnexpectedResponse)
         );
 
@@ -633,15 +618,8 @@ mod tests {
         resp.receiver_index.set(pending.local_index);
         resp.mac1[0] ^= 0x01;
         assert_eq!(
-            consume_response(
-                &mut crypto,
-                &private_a,
-                &mac1_a,
-                &SecretKey::ZERO,
-                &pending,
-                resp
-            )
-            .err(),
+            consume_response(&mut crypto, &private_a, &mac1_a, &SecretKey::ZERO, &pending, resp)
+                .err(),
             Some(HandshakeError::InvalidMac1)
         );
     }
@@ -662,22 +640,12 @@ mod tests {
         let mut reply_buf = [0u8; COOKIE_REPLY_SIZE];
         let reply = CookieReply::from_bytes_mut(&mut reply_buf).unwrap();
         let mut generator_b = CookieGenerator::new(&mut crypto, public_b.as_bytes());
-        generator_b.create_reply(
-            &mut crypto,
-            &mut rng,
-            1,
-            &last_mac1,
-            b"a-endpoint",
-            now,
-            reply,
-        );
+        generator_b.create_reply(&mut crypto, &mut rng, 1, &last_mac1, b"a-endpoint", now, reply);
 
         let cookie_key_a = derive_cookie_key(&mut crypto, public_b.as_bytes());
         let mut cookie_a = CookieState::new();
         cookie_a.set_last_mac1(last_mac1);
-        cookie_a
-            .consume_reply(&mut crypto, &cookie_key_a, reply, now)
-            .unwrap();
+        cookie_a.consume_reply(&mut crypto, &cookie_key_a, reply, now).unwrap();
         let cookie_for_a = *cookie_a.valid_cookie(now).unwrap();
 
         let mut init_buf = [0u8; HANDSHAKE_INIT_SIZE];
@@ -696,32 +664,19 @@ mod tests {
             init,
         )
         .unwrap();
-        assert_eq!(
-            init.mac2,
-            compute_mac2(&mut crypto, &cookie_for_a, init.mac2_input())
-        );
+        assert_eq!(init.mac2, compute_mac2(&mut crypto, &cookie_for_a, init.mac2_input()));
         assert_ne!(init.mac2, [0u8; 16]);
 
         // Cookie from A, as consumed by B before answering.
         let mut reply_buf = [0u8; COOKIE_REPLY_SIZE];
         let reply = CookieReply::from_bytes_mut(&mut reply_buf).unwrap();
         let mut generator_a = CookieGenerator::new(&mut crypto, public_a.as_bytes());
-        generator_a.create_reply(
-            &mut crypto,
-            &mut rng,
-            2,
-            &last_mac1,
-            b"b-endpoint",
-            now,
-            reply,
-        );
+        generator_a.create_reply(&mut crypto, &mut rng, 2, &last_mac1, b"b-endpoint", now, reply);
 
         let cookie_key_b = derive_cookie_key(&mut crypto, public_a.as_bytes());
         let mut cookie_b = CookieState::new();
         cookie_b.set_last_mac1(last_mac1);
-        cookie_b
-            .consume_reply(&mut crypto, &cookie_key_b, reply, now)
-            .unwrap();
+        cookie_b.consume_reply(&mut crypto, &cookie_key_b, reply, now).unwrap();
         let cookie_for_b = *cookie_b.valid_cookie(now).unwrap();
 
         let mut parsed =
@@ -742,10 +697,7 @@ mod tests {
             resp,
         )
         .unwrap();
-        assert_eq!(
-            resp.mac2,
-            compute_mac2(&mut crypto, &cookie_for_b, resp.mac2_input())
-        );
+        assert_eq!(resp.mac2, compute_mac2(&mut crypto, &cookie_for_b, resp.mac2_input()));
         assert_ne!(resp.mac2, [0u8; 16]);
     }
 }

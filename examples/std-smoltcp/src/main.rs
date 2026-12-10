@@ -5,32 +5,50 @@
 //! - `std-smoltcp server <listen_addr> <local_priv_hex> <peer_pub_hex>`: UDP echo server on inner `10.0.0.1:7777`.
 //! - `std-smoltcp client <peer_addr> <local_priv_hex> <peer_pub_hex>`: sends messages from `10.0.0.2` to `10.0.0.1:7777`.
 
-use smoltcp::{
-    iface::{Config, Interface, SocketSet},
-    socket::udp::{self, PacketBuffer, PacketMetadata},
-    wire::{HardwareAddress, IpAddress, IpCidr, Ipv4Address},
-};
-use std::{
-    env,
-    io::ErrorKind,
-    net::{Ipv4Addr, SocketAddr, UdpSocket},
-    thread,
-    time::{Duration as StdDuration, Instant as StdInstant, SystemTime, UNIX_EPOCH},
-};
-use wg_proto::{
-    AllowedIp, Crypto, HANDSHAKE_INIT_SIZE, HANDSHAKE_RESP_SIZE, Instant as WgInstant,
-    ManagedSlice, Peer, PeerConfig, PublicKey, Random, SecretKey, SoftwareCrypto, Tai64n, Tunnel,
-};
-use wg_smoltcp::{IngestResult, WgDevice, to_smoltcp_instant};
+use smoltcp::iface::Config;
+use smoltcp::iface::Interface;
+use smoltcp::iface::SocketSet;
+use smoltcp::socket::udp;
+use smoltcp::socket::udp::PacketBuffer;
+use smoltcp::socket::udp::PacketMetadata;
+use smoltcp::wire::HardwareAddress;
+use smoltcp::wire::IpAddress;
+use smoltcp::wire::IpCidr;
+use smoltcp::wire::Ipv4Address;
+use std::env;
+use std::io::ErrorKind;
+use std::net::Ipv4Addr;
+use std::net::SocketAddr;
+use std::net::UdpSocket;
+use std::thread;
+use std::time::Duration as StdDuration;
+use std::time::Instant as StdInstant;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
+use wg_proto::AllowedIp;
+use wg_proto::Crypto;
+use wg_proto::HANDSHAKE_INIT_SIZE;
+use wg_proto::HANDSHAKE_RESP_SIZE;
+use wg_proto::Instant as WgInstant;
+use wg_proto::ManagedSlice;
+use wg_proto::Peer;
+use wg_proto::PeerConfig;
+use wg_proto::PublicKey;
+use wg_proto::Random;
+use wg_proto::SecretKey;
+use wg_proto::SoftwareCrypto;
+use wg_proto::Tai64n;
+use wg_proto::Tunnel;
+use wg_smoltcp::IngestResult;
+use wg_smoltcp::WgDevice;
+use wg_smoltcp::to_smoltcp_instant;
 
 struct SimpleRng(u64);
 
 impl SimpleRng {
     fn from_time() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos() as u64;
+        let nanos =
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
         Self(nanos | 1)
     }
 }
@@ -48,9 +66,7 @@ impl Random for SimpleRng {
 }
 
 fn now_tai64n() -> Tai64n {
-    let dur = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
+    let dur = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     Tai64n::from_unix(dur.as_secs(), dur.subsec_nanos())
 }
 
@@ -120,18 +136,12 @@ impl Node {
 
         let epoch = StdInstant::now();
         let config = Config::new(HardwareAddress::Ip);
-        let mut iface = Interface::new(
-            config,
-            &mut device,
-            to_smoltcp_instant(WgInstant::from_millis(0)),
-        );
+        let mut iface =
+            Interface::new(config, &mut device, to_smoltcp_instant(WgInstant::from_millis(0)));
         iface.update_ip_addrs(|addrs| {
             let o = inner_ip.octets();
             addrs
-                .push(IpCidr::new(
-                    IpAddress::Ipv4(Ipv4Address::new(o[0], o[1], o[2], o[3])),
-                    24,
-                ))
+                .push(IpCidr::new(IpAddress::Ipv4(Ipv4Address::new(o[0], o[1], o[2], o[3])), 24))
                 .unwrap();
         });
 
@@ -174,8 +184,7 @@ impl Node {
                 Ok((n, src)) => {
                     let src_bytes = encode_addr(src, &mut addr_buf);
                     if let Ok(res) =
-                        self.device
-                            .ingest_rx_buf(n, src_bytes, now, &mut self.rng, &mut reply_buf)
+                        self.device.ingest_rx_buf(n, src_bytes, now, &mut self.rng, &mut reply_buf)
                     {
                         match res {
                             IngestResult::SendReply { peer_idx, len } => {
@@ -197,8 +206,7 @@ impl Node {
         }
 
         // 2. Poll smoltcp inner IP stack.
-        self.iface
-            .poll(to_smoltcp_instant(now), &mut self.device, &mut self.sockets);
+        self.iface.poll(to_smoltcp_instant(now), &mut self.device, &mut self.sockets);
 
         // 3. Flush encrypted TX packet if smoltcp emitted one.
         if let Some((_peer_idx, pkt)) = self.device.take_tx()
@@ -226,8 +234,7 @@ impl Node {
         // 5. Drive WireGuard timers (retransmits, keepalives, rekeys).
         let mut timer_buf = [0u8; HANDSHAKE_INIT_SIZE];
         if let Ok(Some((_peer_idx, len))) =
-            self.device
-                .poll_timers(now, now_tai64n(), &mut self.rng, &mut timer_buf)
+            self.device.poll_timers(now, now_tai64n(), &mut self.rng, &mut timer_buf)
             && let Some(ep) = self.peer_endpoint
         {
             let _ = self.outer.send_to(&timer_buf[..len], ep);
@@ -271,10 +278,7 @@ fn run_loopback() {
         .tunnel_mut()
         .initiate_handshake(0, now, now_tai64n(), &mut client.rng, &mut init_buf)
         .unwrap();
-    client
-        .outer
-        .send_to(&init_buf[..len], server_outer)
-        .unwrap();
+    client.outer.send_to(&init_buf[..len], server_outer).unwrap();
 
     // Drive handshake to completion.
     for _ in 0..20 {
@@ -294,11 +298,8 @@ fn run_loopback() {
         let msg = format!("hello over smoltcp+wireguard #{i}");
         {
             let sock = client.sockets.get_mut::<udp::Socket>(client.udp_handle);
-            sock.send_slice(
-                msg.as_bytes(),
-                (IpAddress::Ipv4(Ipv4Address::new(10, 0, 0, 1)), 7777),
-            )
-            .unwrap();
+            sock.send_slice(msg.as_bytes(), (IpAddress::Ipv4(Ipv4Address::new(10, 0, 0, 1)), 7777))
+                .unwrap();
         }
 
         let mut got_reply = false;
@@ -333,14 +334,8 @@ fn run_loopback() {
 }
 
 fn run_server(listen_addr: SocketAddr, local_priv: [u8; 32], peer_pub: [u8; 32]) {
-    let mut node = Node::new(
-        listen_addr,
-        Ipv4Addr::new(10, 0, 0, 1),
-        7777,
-        local_priv,
-        peer_pub,
-        None,
-    );
+    let mut node =
+        Node::new(listen_addr, Ipv4Addr::new(10, 0, 0, 1), 7777, local_priv, peer_pub, None);
     println!(
         "WireGuard smoltcp echo server listening on {} (inner 10.0.0.1:7777)",
         node.outer.local_addr().unwrap()
@@ -395,11 +390,7 @@ fn run_client(peer_addr: SocketAddr, local_priv: [u8; 32], peer_pub: [u8; 32]) {
         }
         let sock = node.sockets.get_mut::<udp::Socket>(node.udp_handle);
         if let Ok((data, meta)) = sock.recv() {
-            println!(
-                "Received reply from {}: {:?}",
-                meta.endpoint,
-                String::from_utf8_lossy(data)
-            );
+            println!("Received reply from {}: {:?}", meta.endpoint, String::from_utf8_lossy(data));
             break;
         }
         thread::sleep(StdDuration::from_millis(5));

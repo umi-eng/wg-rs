@@ -1,12 +1,30 @@
 #![cfg(feature = "software-crypto")]
 
-use core::net::{Ipv4Addr, Ipv6Addr};
-use wg_proto::{
-    AllowedIp, Crypto, DecapResult, Duration, EncapResult, HANDSHAKE_INIT_SIZE,
-    HANDSHAKE_RESP_SIZE, Instant, ManagedSlice, Peer, PeerConfig, PublicKey, Random, SecretKey,
-    SoftwareCrypto, TRANSPORT_HEADER_SIZE, TRANSPORT_OVERHEAD, Tai64n, TimerAction, Tunnel,
-    TunnelError, session::SessionError, transport_packet_len,
-};
+use core::net::Ipv4Addr;
+use core::net::Ipv6Addr;
+use wg_proto::AllowedIp;
+use wg_proto::Crypto;
+use wg_proto::DecapResult;
+use wg_proto::Duration;
+use wg_proto::EncapResult;
+use wg_proto::HANDSHAKE_INIT_SIZE;
+use wg_proto::HANDSHAKE_RESP_SIZE;
+use wg_proto::Instant;
+use wg_proto::ManagedSlice;
+use wg_proto::Peer;
+use wg_proto::PeerConfig;
+use wg_proto::PublicKey;
+use wg_proto::Random;
+use wg_proto::SecretKey;
+use wg_proto::SoftwareCrypto;
+use wg_proto::TRANSPORT_HEADER_SIZE;
+use wg_proto::TRANSPORT_OVERHEAD;
+use wg_proto::Tai64n;
+use wg_proto::TimerAction;
+use wg_proto::Tunnel;
+use wg_proto::TunnelError;
+use wg_proto::session::SessionError;
+use wg_proto::transport_packet_len;
 
 struct DeterministicRng(u64);
 
@@ -99,41 +117,22 @@ fn borrowed_slice_tunnel_handshake_and_in_place_transport() {
     // 1. A initiates handshake.
     let mut init_buf = [0u8; HANDSHAKE_INIT_SIZE];
     let init_len = tun_a
-        .initiate_handshake(
-            0,
-            t0,
-            Tai64n::from_unix(1_700_000_000, 1),
-            &mut rng_a,
-            &mut init_buf,
-        )
+        .initiate_handshake(0, t0, Tai64n::from_unix(1_700_000_000, 1), &mut rng_a, &mut init_buf)
         .unwrap();
     assert_eq!(init_len, HANDSHAKE_INIT_SIZE);
 
     // 2. B processes initiation and emits response.
     let mut resp_buf = [0u8; HANDSHAKE_RESP_SIZE];
-    let res = tun_b
-        .decapsulate_in_place(&mut init_buf, b"peerA", t0, &mut rng_b, &mut resp_buf)
-        .unwrap();
-    assert_eq!(
-        res,
-        DecapResult::SendReply {
-            peer_idx: Some(0),
-            len: HANDSHAKE_RESP_SIZE,
-        }
-    );
+    let res =
+        tun_b.decapsulate_in_place(&mut init_buf, b"peerA", t0, &mut rng_b, &mut resp_buf).unwrap();
+    assert_eq!(res, DecapResult::SendReply { peer_idx: Some(0), len: HANDSHAKE_RESP_SIZE });
 
     // 3. A processes response and emits 32-byte key-confirmation keepalive.
     let mut confirm_buf = [0u8; HANDSHAKE_RESP_SIZE];
     let res = tun_a
         .decapsulate_in_place(&mut resp_buf, b"peerB", t0, &mut rng_a, &mut confirm_buf)
         .unwrap();
-    assert_eq!(
-        res,
-        DecapResult::SendReply {
-            peer_idx: Some(0),
-            len: TRANSPORT_OVERHEAD,
-        }
-    );
+    assert_eq!(res, DecapResult::SendReply { peer_idx: Some(0), len: TRANSPORT_OVERHEAD });
 
     // 4. B processes keepalive and promotes `next` -> `current`.
     let mut unused = [0u8; HANDSHAKE_RESP_SIZE];
@@ -150,11 +149,8 @@ fn borrowed_slice_tunnel_handshake_and_in_place_transport() {
     assert!(tun_b.peers()[0].has_active_session(t0));
 
     // 5. Bidirectional IPv4 and IPv6 packets, encrypted and decrypted in place.
-    let v4 = make_ipv4(
-        Ipv4Addr::new(10, 0, 0, 1),
-        Ipv4Addr::new(10, 0, 0, 2),
-        b"hello embedded wg",
-    );
+    let v4 =
+        make_ipv4(Ipv4Addr::new(10, 0, 0, 1), Ipv4Addr::new(10, 0, 0, 2), b"hello embedded wg");
     let mut wire = vec![0u8; transport_packet_len(v4.len())];
     wire[TRANSPORT_HEADER_SIZE..TRANSPORT_HEADER_SIZE + v4.len()].copy_from_slice(&v4);
     let EncapResult::SendPacket { len, .. } =
@@ -164,11 +160,7 @@ fn borrowed_slice_tunnel_handshake_and_in_place_transport() {
     };
     let wire_copy = wire[..len].to_vec();
 
-    let DecapResult::InnerPacket {
-        offset,
-        len: out_len,
-        ..
-    } = tun_b
+    let DecapResult::InnerPacket { offset, len: out_len, .. } = tun_b
         .decapsulate_in_place(&mut wire[..len], b"peerA", t0, &mut rng_b, &mut unused)
         .unwrap()
     else {
@@ -194,11 +186,7 @@ fn borrowed_slice_tunnel_handshake_and_in_place_transport() {
     else {
         panic!("expected SendPacket");
     };
-    let DecapResult::InnerPacket {
-        offset,
-        len: out_len,
-        ..
-    } = tun_a
+    let DecapResult::InnerPacket { offset, len: out_len, .. } = tun_a
         .decapsulate_in_place(&mut wire6[..len], b"peerB", t0, &mut rng_a, &mut unused)
         .unwrap()
     else {
@@ -207,11 +195,7 @@ fn borrowed_slice_tunnel_handshake_and_in_place_transport() {
     assert_eq!(&wire6[offset..offset + out_len], v6.as_slice());
 
     // Disallowed source IP is rejected after decryption.
-    let spoofed = make_ipv4(
-        Ipv4Addr::new(10, 0, 0, 99),
-        Ipv4Addr::new(10, 0, 0, 2),
-        b"spoof",
-    );
+    let spoofed = make_ipv4(Ipv4Addr::new(10, 0, 0, 99), Ipv4Addr::new(10, 0, 0, 2), b"spoof");
     let mut wire_spoof = vec![0u8; transport_packet_len(spoofed.len())];
     let EncapResult::SendPacket { len, .. } =
         tun_a.encapsulate(&spoofed, &mut wire_spoof, t0).unwrap()
@@ -219,13 +203,7 @@ fn borrowed_slice_tunnel_handshake_and_in_place_transport() {
         panic!("expected SendPacket");
     };
     let err = tun_b
-        .decapsulate_in_place(
-            &mut wire_spoof[..len],
-            b"peerA",
-            t0,
-            &mut rng_b,
-            &mut unused,
-        )
+        .decapsulate_in_place(&mut wire_spoof[..len], b"peerA", t0, &mut rng_b, &mut unused)
         .unwrap_err();
     assert_eq!(err, TunnelError::DisallowedSourceIp);
 }
@@ -276,31 +254,13 @@ fn cookie_reply_under_load_and_retry() {
     // First initiation has zero MAC2 -> B replies with 64-byte CookieReply.
     let mut init1 = [0u8; HANDSHAKE_INIT_SIZE];
     tun_a
-        .initiate_handshake(
-            0,
-            t0,
-            Tai64n::from_unix(1_700_000_000, 1),
-            &mut rng_a,
-            &mut init1,
-        )
+        .initiate_handshake(0, t0, Tai64n::from_unix(1_700_000_000, 1), &mut rng_a, &mut init1)
         .unwrap();
     let mut cookie_reply = [0u8; HANDSHAKE_RESP_SIZE];
     let res = tun_b
-        .decapsulate_in_place(
-            &mut init1,
-            b"1.2.3.4:51820",
-            t0,
-            &mut rng_b,
-            &mut cookie_reply,
-        )
+        .decapsulate_in_place(&mut init1, b"1.2.3.4:51820", t0, &mut rng_b, &mut cookie_reply)
         .unwrap();
-    assert_eq!(
-        res,
-        DecapResult::SendReply {
-            peer_idx: None,
-            len: wg_proto::COOKIE_REPLY_SIZE,
-        }
-    );
+    assert_eq!(res, DecapResult::SendReply { peer_idx: None, len: wg_proto::COOKIE_REPLY_SIZE });
 
     // A consumes CookieReply and stores cookie.
     let mut unused = [0u8; HANDSHAKE_RESP_SIZE];
@@ -319,25 +279,13 @@ fn cookie_reply_under_load_and_retry() {
     let mut init2 = [0u8; HANDSHAKE_INIT_SIZE];
     let t1 = Instant::from_secs(2);
     tun_a
-        .initiate_handshake(
-            0,
-            t1,
-            Tai64n::from_unix(1_700_000_001, 1),
-            &mut rng_a,
-            &mut init2,
-        )
+        .initiate_handshake(0, t1, Tai64n::from_unix(1_700_000_001, 1), &mut rng_a, &mut init2)
         .unwrap();
     let mut resp = [0u8; HANDSHAKE_RESP_SIZE];
     let res = tun_b
         .decapsulate_in_place(&mut init2, b"1.2.3.4:51820", t1, &mut rng_b, &mut resp)
         .unwrap();
-    assert_eq!(
-        res,
-        DecapResult::SendReply {
-            peer_idx: Some(0),
-            len: HANDSHAKE_RESP_SIZE,
-        }
-    );
+    assert_eq!(res, DecapResult::SendReply { peer_idx: Some(0), len: HANDSHAKE_RESP_SIZE });
 }
 
 #[test]
@@ -370,14 +318,8 @@ fn timers_drive_retransmit_and_rekey() {
     assert_eq!(ev.action, TimerAction::SendHandshakeInitiation);
 
     let mut init = [0u8; HANDSHAKE_INIT_SIZE];
-    tun.initiate_handshake(
-        0,
-        t0,
-        Tai64n::from_unix(1_700_000_000, 0),
-        &mut rng,
-        &mut init,
-    )
-    .unwrap();
+    tun.initiate_handshake(0, t0, Tai64n::from_unix(1_700_000_000, 0), &mut rng, &mut init)
+        .unwrap();
 
     // Next deadline should be t0 + 5s (REKEY_TIMEOUT).
     assert_eq!(tun.next_deadline(), Some(Instant::from_secs(105)));
@@ -388,8 +330,5 @@ fn timers_drive_retransmit_and_rekey() {
     );
 
     // After 90s without response, ZeroKeys fires.
-    assert_eq!(
-        tun.poll_timers(Instant::from_secs(190)).unwrap().action,
-        TimerAction::ZeroKeys
-    );
+    assert_eq!(tun.poll_timers(Instant::from_secs(190)).unwrap().action, TimerAction::ZeroKeys);
 }

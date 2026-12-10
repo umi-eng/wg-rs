@@ -1,14 +1,21 @@
 //! Userspace UDP mock runner and `std` helpers for testing `wg-proto`.
 
-use std::{
-    io,
-    net::{SocketAddr, UdpSocket},
-    time::{Instant as StdInstant, SystemTime, UNIX_EPOCH},
-};
-use wg_proto::{
-    DecapResult, EncapResult, HANDSHAKE_INIT_SIZE, HANDSHAKE_RESP_SIZE, Instant, Random,
-    SoftwareCrypto, Tai64n, Tunnel, TunnelError,
-};
+use std::io;
+use std::net::SocketAddr;
+use std::net::UdpSocket;
+use std::time::Instant as StdInstant;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
+use wg_proto::DecapResult;
+use wg_proto::EncapResult;
+use wg_proto::HANDSHAKE_INIT_SIZE;
+use wg_proto::HANDSHAKE_RESP_SIZE;
+use wg_proto::Instant;
+use wg_proto::Random;
+use wg_proto::SoftwareCrypto;
+use wg_proto::Tai64n;
+use wg_proto::Tunnel;
+use wg_proto::TunnelError;
 
 /// Simple xorshift64* PRNG for deterministic or seeded userspace tests.
 pub struct TestRng(u64);
@@ -33,9 +40,7 @@ impl Random for TestRng {
 
 /// Returns current wall-clock time as a TAI64N timestamp.
 pub fn now_tai64n() -> Tai64n {
-    let dur = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
+    let dur = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     Tai64n::from_unix(dur.as_secs(), dur.subsec_nanos())
 }
 
@@ -93,8 +98,7 @@ impl<'a> UdpNode<'a> {
         let mut buf = [0u8; HANDSHAKE_INIT_SIZE];
         let now = self.now();
         let len =
-            self.tunnel
-                .initiate_handshake(peer_idx, now, now_tai64n(), &mut self.rng, &mut buf)?;
+            self.tunnel.initiate_handshake(peer_idx, now, now_tai64n(), &mut self.rng, &mut buf)?;
         if let Some(ep) = self.peer_endpoints[peer_idx] {
             let _ = self.socket.send_to(&buf[..len], ep);
         }
@@ -138,11 +142,7 @@ impl<'a> UdpNode<'a> {
                 self.socket.send_to(&reply_buf[..len], src)?;
                 Ok(Ok(None))
             }
-            Ok(DecapResult::InnerPacket {
-                peer_idx,
-                offset,
-                len,
-            }) => {
+            Ok(DecapResult::InnerPacket { peer_idx, offset, len }) => {
                 self.peer_endpoints[peer_idx] = Some(src);
                 Ok(Ok(Some(rx_buf[offset..offset + len].to_vec())))
             }
@@ -159,13 +159,17 @@ impl<'a> UdpNode<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        net::{Ipv4Addr, Ipv6Addr},
-        time::Duration as StdDuration,
-    };
-    use wg_proto::{
-        AllowedIp, Crypto, ManagedSlice, Peer, PeerConfig, PublicKey, SecretKey, wire::WireError,
-    };
+    use std::net::Ipv4Addr;
+    use std::net::Ipv6Addr;
+    use std::time::Duration as StdDuration;
+    use wg_proto::AllowedIp;
+    use wg_proto::Crypto;
+    use wg_proto::ManagedSlice;
+    use wg_proto::Peer;
+    use wg_proto::PeerConfig;
+    use wg_proto::PublicKey;
+    use wg_proto::SecretKey;
+    use wg_proto::wire::WireError;
 
     fn make_tunnel(
         local_private: [u8; 32],
@@ -265,9 +269,7 @@ mod tests {
         )
         .unwrap();
         for node in [&node_a, &node_b] {
-            node.socket
-                .set_read_timeout(Some(StdDuration::from_secs(2)))
-                .unwrap();
+            node.socket.set_read_timeout(Some(StdDuration::from_secs(2))).unwrap();
         }
 
         node_a.peer_endpoints[0] = Some(node_b.local_addr().unwrap());
@@ -315,11 +317,7 @@ mod tests {
 
         // 7. Malformed datagrams surface as tunnel errors rather than panics.
         let raw = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
-        raw.send_to(&[4u8, 0, 0], node_a.local_addr().unwrap())
-            .unwrap();
-        assert_eq!(
-            node_a.recv_one(&mut rx).unwrap(),
-            Err(TunnelError::Wire(WireError::TooShort))
-        );
+        raw.send_to(&[4u8, 0, 0], node_a.local_addr().unwrap()).unwrap();
+        assert_eq!(node_a.recv_one(&mut rx).unwrap(), Err(TunnelError::Wire(WireError::TooShort)));
     }
 }

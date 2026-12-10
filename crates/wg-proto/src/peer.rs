@@ -1,14 +1,21 @@
 //! Per-peer WireGuard state (sessions, handshake, cookies, timers, AllowedIPs).
 
-use crate::{
-    cookie::{CookieState, derive_cookie_key, derive_mac1_key},
-    crypto::{Crypto, CryptoError, PublicKey, SecretKey},
-    noise::PendingInitiation,
-    routing::{AllowedIp, longest_match},
-    session::Session,
-    time::{Duration, Instant, Tai64n},
-    timers::{PeerTimers, TimerAction},
-};
+use crate::cookie::CookieState;
+use crate::cookie::derive_cookie_key;
+use crate::cookie::derive_mac1_key;
+use crate::crypto::Crypto;
+use crate::crypto::CryptoError;
+use crate::crypto::PublicKey;
+use crate::crypto::SecretKey;
+use crate::noise::PendingInitiation;
+use crate::routing::AllowedIp;
+use crate::routing::longest_match;
+use crate::session::Session;
+use crate::time::Duration;
+use crate::time::Instant;
+use crate::time::Tai64n;
+use crate::timers::PeerTimers;
+use crate::timers::TimerAction;
 use core::net::IpAddr;
 use managed::ManagedSlice;
 use zeroize::Zeroize;
@@ -154,10 +161,15 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
 #[cfg(all(test, feature = "software-crypto"))]
 mod tests {
     use super::*;
-    use crate::cookie::{derive_cookie_key, derive_mac1_key};
+    use crate::cookie::derive_cookie_key;
+    use crate::cookie::derive_mac1_key;
     use crate::crypto::SoftwareCrypto;
-    use crate::timers::{REJECT_AFTER_TIME, REKEY_AFTER_TIME, REKEY_ATTEMPT_TIME};
-    use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use crate::timers::REJECT_AFTER_TIME;
+    use crate::timers::REKEY_AFTER_TIME;
+    use crate::timers::REKEY_ATTEMPT_TIME;
+    use core::net::IpAddr;
+    use core::net::Ipv4Addr;
+    use core::net::Ipv6Addr;
 
     const LOCAL_PRIVATE: [u8; 32] = [0x01; 32];
     const REMOTE_PRIVATE: [u8; 32] = [0x02; 32];
@@ -192,14 +204,7 @@ mod tests {
         created_at: Instant,
         is_initiator: bool,
     ) -> Session<4> {
-        Session::new(
-            local_index,
-            remote_index,
-            [0x11; 32],
-            [0x22; 32],
-            created_at,
-            is_initiator,
-        )
+        Session::new(local_index, remote_index, [0x11; 32], [0x22; 32], created_at, is_initiator)
     }
 
     #[test]
@@ -209,23 +214,10 @@ mod tests {
         let mut peer = new_peer(&mut crypto, &mut allowed, None);
         let remote = peer.public_key;
 
-        assert_eq!(
-            peer.static_dh.0,
-            crypto.dh(&LOCAL_PRIVATE, remote.as_bytes()).unwrap()
-        );
-        assert_eq!(
-            peer.mac1_key,
-            derive_mac1_key(&mut crypto, remote.as_bytes())
-        );
-        assert_eq!(
-            peer.cookie_key,
-            derive_cookie_key(&mut crypto, remote.as_bytes())
-        );
-        assert_eq!(
-            peer.preshared_key.as_bytes(),
-            &[0u8; 32],
-            "no PSK means zeros"
-        );
+        assert_eq!(peer.static_dh.0, crypto.dh(&LOCAL_PRIVATE, remote.as_bytes()).unwrap());
+        assert_eq!(peer.mac1_key, derive_mac1_key(&mut crypto, remote.as_bytes()));
+        assert_eq!(peer.cookie_key, derive_cookie_key(&mut crypto, remote.as_bytes()));
+        assert_eq!(peer.preshared_key.as_bytes(), &[0u8; 32], "no PSK means zeros");
         assert_eq!(peer.last_timestamp, Tai64n::ZERO);
         assert_eq!(peer.allowed_ips.len(), 1);
         assert_eq!(
@@ -298,10 +290,7 @@ mod tests {
         let mut peer = new_peer(&mut crypto, &mut allowed, None);
 
         peer.install_initiator_session(session(1, 2, t(100), true));
-        assert_eq!(
-            peer.next_deadline(),
-            Some(t(100).saturating_add(REKEY_AFTER_TIME))
-        );
+        assert_eq!(peer.next_deadline(), Some(t(100).saturating_add(REKEY_AFTER_TIME)));
         assert_eq!(peer.poll_timers(t(100).saturating_add(Duration(1))), None);
         assert_eq!(
             peer.poll_timers(t(100).saturating_add(REKEY_AFTER_TIME)),
@@ -327,10 +316,7 @@ mod tests {
         peer.current = Some(session(1, 2, t(0), false));
         peer.timers.on_handshake_initiated(t(0));
 
-        assert_eq!(
-            peer.poll_timers(t(REKEY_ATTEMPT_TIME.as_secs())),
-            Some(TimerAction::ZeroKeys)
-        );
+        assert_eq!(peer.poll_timers(t(REKEY_ATTEMPT_TIME.as_secs())), Some(TimerAction::ZeroKeys));
         assert!(peer.current.is_none());
     }
 }

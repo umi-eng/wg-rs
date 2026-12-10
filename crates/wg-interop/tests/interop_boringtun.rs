@@ -1,17 +1,32 @@
-use boringtun::{
-    noise::{Tunn, TunnResult},
-    x25519::{PublicKey as BoringPub, StaticSecret as BoringSecret},
-};
-use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
-    time::Duration as StdDuration,
-};
-use wg_interop::{TestRng, UdpNode, now_tai64n};
-use wg_proto::{
-    AllowedIp, Crypto, DecapResult, EncapResult, HANDSHAKE_INIT_SIZE, HANDSHAKE_RESP_SIZE, Instant,
-    ManagedSlice, Peer, PeerConfig, PublicKey, SecretKey, SoftwareCrypto, TRANSPORT_OVERHEAD,
-    Tunnel, transport_packet_len,
-};
+use boringtun::noise::Tunn;
+use boringtun::noise::TunnResult;
+use boringtun::x25519::PublicKey as BoringPub;
+use boringtun::x25519::StaticSecret as BoringSecret;
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
+use std::net::Ipv6Addr;
+use std::net::SocketAddr;
+use std::net::UdpSocket;
+use std::time::Duration as StdDuration;
+use wg_interop::TestRng;
+use wg_interop::UdpNode;
+use wg_interop::now_tai64n;
+use wg_proto::AllowedIp;
+use wg_proto::Crypto;
+use wg_proto::DecapResult;
+use wg_proto::EncapResult;
+use wg_proto::HANDSHAKE_INIT_SIZE;
+use wg_proto::HANDSHAKE_RESP_SIZE;
+use wg_proto::Instant;
+use wg_proto::ManagedSlice;
+use wg_proto::Peer;
+use wg_proto::PeerConfig;
+use wg_proto::PublicKey;
+use wg_proto::SecretKey;
+use wg_proto::SoftwareCrypto;
+use wg_proto::TRANSPORT_OVERHEAD;
+use wg_proto::Tunnel;
+use wg_proto::transport_packet_len;
 
 fn make_ipv4(src: Ipv4Addr, dst: Ipv4Addr, payload: &[u8]) -> Vec<u8> {
     let total_len = (20 + payload.len()) as u16;
@@ -67,14 +82,7 @@ fn build_pair(
     .unwrap();
 
     let wg_tunnel = Tunnel::new(SoftwareCrypto, wg_secret, ManagedSlice::Owned(vec![peer]));
-    let bt_tunnel = Tunn::new(
-        bt_secret,
-        BoringPub::from(*wg_pub.as_bytes()),
-        psk,
-        None,
-        1,
-        None,
-    );
+    let bt_tunnel = Tunn::new(bt_secret, BoringPub::from(*wg_pub.as_bytes()), psk, None, 1, None);
 
     (wg_tunnel, bt_tunnel)
 }
@@ -91,11 +99,7 @@ fn run_bidirectional_data_check(
     // Various payload lengths to exercise 16-byte padding boundaries and IPv4/IPv6 length stripping.
     for size in [1usize, 7, 15, 16, 17, 63, 250] {
         let payload: Vec<u8> = (0..size).map(|i| (i as u8).wrapping_mul(31)).collect();
-        let ip4 = make_ipv4(
-            Ipv4Addr::new(10, 0, 0, 1),
-            Ipv4Addr::new(10, 0, 0, 2),
-            &payload,
-        );
+        let ip4 = make_ipv4(Ipv4Addr::new(10, 0, 0, 1), Ipv4Addr::new(10, 0, 0, 2), &payload);
 
         // wg-proto -> boringtun
         let mut wire = vec![0u8; transport_packet_len(ip4.len())];
@@ -109,20 +113,13 @@ fn run_bidirectional_data_check(
         }
 
         // boringtun -> wg-proto
-        let ip4_reply = make_ipv4(
-            Ipv4Addr::new(10, 0, 0, 2),
-            Ipv4Addr::new(10, 0, 0, 1),
-            &payload,
-        );
+        let ip4_reply = make_ipv4(Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 1), &payload);
         let encrypted = match bt.encapsulate(&ip4_reply, &mut bt_out) {
             TunnResult::WriteToNetwork(data) => data.to_vec(),
             other => panic!("unexpected boringtun encap: {other:?}"),
         };
         let mut rx = encrypted;
-        match wg
-            .decapsulate_in_place(&mut rx, b"bt", now, rng, &mut reply)
-            .unwrap()
-        {
+        match wg.decapsulate_in_place(&mut rx, b"bt", now, rng, &mut reply).unwrap() {
             DecapResult::InnerPacket { offset, len, .. } => {
                 assert_eq!(&rx[offset..offset + len], ip4_reply.as_slice());
             }
@@ -150,10 +147,7 @@ fn run_bidirectional_data_check(
         other => panic!("unexpected boringtun v6 encap: {other:?}"),
     };
     let mut rx6 = encrypted6;
-    match wg
-        .decapsulate_in_place(&mut rx6, b"bt", now, rng, &mut reply)
-        .unwrap()
-    {
+    match wg.decapsulate_in_place(&mut rx6, b"bt", now, rng, &mut reply).unwrap() {
         DecapResult::InnerPacket { offset, len, .. } => {
             assert_eq!(&rx6[offset..offset + len], ip6.as_slice());
         }
@@ -170,8 +164,7 @@ fn wg_proto_initiates_to_boringtun_with_and_without_psk() {
 
         // 1. wg-proto creates Handshake Initiation.
         let mut init = [0u8; HANDSHAKE_INIT_SIZE];
-        wg.initiate_handshake(0, now, now_tai64n(), &mut rng, &mut init)
-            .unwrap();
+        wg.initiate_handshake(0, now, now_tai64n(), &mut rng, &mut init).unwrap();
 
         // 2. boringtun consumes Initiation and returns Handshake Response.
         let mut bt_out = [0u8; 256];
@@ -183,19 +176,15 @@ fn wg_proto_initiates_to_boringtun_with_and_without_psk() {
 
         // 3. wg-proto consumes Response and produces key-confirmation keepalive.
         let mut confirm = [0u8; HANDSHAKE_RESP_SIZE];
-        let DecapResult::SendReply { len, .. } = wg
-            .decapsulate_in_place(&mut resp, b"bt", now, &mut rng, &mut confirm)
-            .unwrap()
+        let DecapResult::SendReply { len, .. } =
+            wg.decapsulate_in_place(&mut resp, b"bt", now, &mut rng, &mut confirm).unwrap()
         else {
             panic!("expected key-confirmation reply");
         };
         assert_eq!(len, TRANSPORT_OVERHEAD);
 
         // 4. boringtun consumes keepalive and promotes session.
-        assert!(matches!(
-            bt.decapsulate(None, &confirm[..len], &mut bt_out),
-            TunnResult::Done
-        ));
+        assert!(matches!(bt.decapsulate(None, &confirm[..len], &mut bt_out), TunnResult::Done));
 
         run_bidirectional_data_check(&mut wg, &mut bt, &mut rng, now);
     }
@@ -218,9 +207,8 @@ fn boringtun_initiates_to_wg_proto_with_and_without_psk() {
 
         // 2. wg-proto consumes Initiation and returns Handshake Response.
         let mut resp = [0u8; HANDSHAKE_RESP_SIZE];
-        let DecapResult::SendReply { len, .. } = wg
-            .decapsulate_in_place(&mut init, b"bt", now, &mut rng, &mut resp)
-            .unwrap()
+        let DecapResult::SendReply { len, .. } =
+            wg.decapsulate_in_place(&mut init, b"bt", now, &mut rng, &mut resp).unwrap()
         else {
             panic!("wg-proto did not emit HandshakeResponse");
         };
@@ -235,9 +223,7 @@ fn boringtun_initiates_to_wg_proto_with_and_without_psk() {
 
         // 4. wg-proto consumes keepalive and confirms responder session.
         let mut unused = [0u8; HANDSHAKE_RESP_SIZE];
-        let res = wg
-            .decapsulate_in_place(&mut confirm, b"bt", now, &mut rng, &mut unused)
-            .unwrap();
+        let res = wg.decapsulate_in_place(&mut confirm, b"bt", now, &mut rng, &mut unused).unwrap();
         assert_eq!(res, DecapResult::Keepalive { peer_idx: 0 });
 
         run_bidirectional_data_check(&mut wg, &mut bt, &mut rng, now);
@@ -250,13 +236,8 @@ fn loopback_udp_interop_with_boringtun() {
 
     let mut wg_node = UdpNode::bind(SocketAddr::from(([127, 0, 0, 1], 0)), wg_tun, 123).unwrap();
     let bt_sock = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
-    bt_sock
-        .set_read_timeout(Some(StdDuration::from_secs(2)))
-        .unwrap();
-    wg_node
-        .socket
-        .set_read_timeout(Some(StdDuration::from_secs(2)))
-        .unwrap();
+    bt_sock.set_read_timeout(Some(StdDuration::from_secs(2))).unwrap();
+    wg_node.socket.set_read_timeout(Some(StdDuration::from_secs(2))).unwrap();
 
     let wg_addr = wg_node.local_addr().unwrap();
     let bt_addr = bt_sock.local_addr().unwrap();
@@ -282,10 +263,7 @@ fn loopback_udp_interop_with_boringtun() {
 
     // 4. boringtun receives keepalive.
     let (n, _) = bt_sock.recv_from(&mut rx).unwrap();
-    assert!(matches!(
-        bt.decapsulate(None, &rx[..n], &mut bt_out),
-        TunnResult::Done
-    ));
+    assert!(matches!(bt.decapsulate(None, &rx[..n], &mut bt_out), TunnResult::Done));
 
     // 5. Exchange real encrypted IPv4 packets over loopback UDP.
     let msg = make_ipv4(
