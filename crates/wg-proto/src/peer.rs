@@ -93,10 +93,16 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
     }
 
     /// Promotes a newly negotiated initiator session directly to `current`.
+    ///
+    /// An unconfirmed responder session in `next` is demoted to `previous`
+    /// rather than dropped: both sides may have initiated concurrently, and the
+    /// peer is allowed to keep sending on that session until it is confirmed.
     pub(crate) fn install_initiator_session(&mut self, session: Session<REPLAY_WORDS>) {
-        self.previous = self.current.take();
+        self.previous = match self.next.take() {
+            Some(next) => Some(next),
+            None => self.current.take(),
+        };
         self.current = Some(session);
-        self.next = None;
         self.pending = None;
         self.timers.on_handshake_complete();
     }

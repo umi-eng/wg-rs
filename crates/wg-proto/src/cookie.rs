@@ -36,6 +36,16 @@ pub fn compute_mac2<C: Crypto>(
     crypto.blake2s_mac_128(cookie, &[msg_without_mac2])
 }
 
+/// Constant-time verification of a handshake message's `mac1`.
+pub fn verify_mac1<C: Crypto>(
+    crypto: &mut C,
+    mac1_key: &[u8; 32],
+    msg_without_macs: &[u8],
+    mac1: &[u8; 16],
+) -> bool {
+    ct_eq(&compute_mac1(crypto, mac1_key, msg_without_macs), mac1)
+}
+
 /// Per-peer state for receiving CookieReply messages and attaching MAC2 to outgoing handshakes.
 #[derive(Clone, Default)]
 pub struct CookieState {
