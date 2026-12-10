@@ -25,10 +25,7 @@ impl<const WORDS: usize> ReplayFilter<WORDS> {
 
     pub const fn new() -> Self {
         assert!(WORDS > 0 && WORDS.is_power_of_two());
-        Self {
-            last: 0,
-            bitmap: [0; WORDS],
-        }
+        Self { last: 0, bitmap: [0; WORDS] }
     }
 
     pub fn reset(&mut self) {

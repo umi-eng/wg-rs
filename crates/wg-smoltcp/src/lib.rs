@@ -3,15 +3,25 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use smoltcp::{
-    phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken},
-    time::Instant as SmolInstant,
-};
-use wg_proto::{
-    Crypto, DecapResult, EncapResult, HANDSHAKE_INIT_SIZE, Instant as WgInstant, Random,
-    TRANSPORT_HEADER_SIZE, TRANSPORT_OVERHEAD, Tai64n, TimerAction, Tunnel, TunnelError,
-    padded_len,
-};
+use smoltcp::phy::Device;
+use smoltcp::phy::DeviceCapabilities;
+use smoltcp::phy::Medium;
+use smoltcp::phy::RxToken;
+use smoltcp::phy::TxToken;
+use smoltcp::time::Instant as SmolInstant;
+use wg_proto::Crypto;
+use wg_proto::DecapResult;
+use wg_proto::EncapResult;
+use wg_proto::HANDSHAKE_INIT_SIZE;
+use wg_proto::Instant as WgInstant;
+use wg_proto::Random;
+use wg_proto::TRANSPORT_HEADER_SIZE;
+use wg_proto::TRANSPORT_OVERHEAD;
+use wg_proto::Tai64n;
+use wg_proto::TimerAction;
+use wg_proto::Tunnel;
+use wg_proto::TunnelError;
+use wg_proto::padded_len;
 
 /// Default WireGuard inner MTU (1500 - 20 IPv4 - 8 UDP - 32 WG = 1440; 1420 leaves IPv6 margin).
 pub const DEFAULT_MTU: usize = 1420;
@@ -69,10 +79,7 @@ impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
     WgDevice<'a, C, MTU, BUF_SIZE, REPLAY_WORDS>
 {
     pub fn new(tunnel: Tunnel<'a, C, REPLAY_WORDS>) -> Self {
-        assert!(
-            BUF_SIZE >= wire_buf_size(MTU),
-            "BUF_SIZE must be >= wire_buf_size(MTU)"
-        );
+        assert!(BUF_SIZE >= wire_buf_size(MTU), "BUF_SIZE must be >= wire_buf_size(MTU)");
         Self {
             tunnel,
             rx_buf: [0u8; BUF_SIZE],
@@ -121,11 +128,7 @@ impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
             rng,
             reply_buf,
         )? {
-            DecapResult::InnerPacket {
-                peer_idx,
-                offset,
-                len,
-            } => {
+            DecapResult::InnerPacket { peer_idx, offset, len } => {
                 self.rx_ready = Some((offset, len));
                 Ok(IngestResult::PacketReady { peer_idx })
             }
@@ -182,16 +185,11 @@ impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
                 if out_buf.len() < HANDSHAKE_INIT_SIZE {
                     return Err(TunnelError::BufferTooSmall);
                 }
-                let len = self
-                    .tunnel
-                    .initiate_handshake(ev.peer_idx, now, tai64n, rng, out_buf)?;
+                let len = self.tunnel.initiate_handshake(ev.peer_idx, now, tai64n, rng, out_buf)?;
                 Ok(Some((ev.peer_idx, len)))
             }
             TimerAction::SendKeepalive => {
-                match self
-                    .tunnel
-                    .encapsulate_keepalive(ev.peer_idx, out_buf, now)?
-                {
+                match self.tunnel.encapsulate_keepalive(ev.peer_idx, out_buf, now)? {
                     EncapResult::SendPacket { peer_idx, len, .. } => Ok(Some((peer_idx, len))),
                     EncapResult::NeedsHandshake { .. } => Ok(None),
                 }
@@ -239,11 +237,7 @@ impl<C: Crypto, const BUF_SIZE: usize, const REPLAY_WORDS: usize> TxToken
         let res = f(&mut self.tx_buf[start..end]);
 
         match self.tunnel.encapsulate_in_place(self.tx_buf, len, self.now) {
-            Ok(EncapResult::SendPacket {
-                peer_idx,
-                len: wire_len,
-                ..
-            }) => {
+            Ok(EncapResult::SendPacket { peer_idx, len: wire_len, .. }) => {
                 *self.tx_ready = Some((peer_idx, wire_len));
             }
             Ok(EncapResult::NeedsHandshake { peer_idx }) => {
@@ -276,9 +270,7 @@ impl<'t, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
             return None;
         }
         let (offset, len) = self.rx_ready.take()?;
-        let rx = WgRxToken {
-            buf: &mut self.rx_buf[offset..offset + len],
-        };
+        let rx = WgRxToken { buf: &mut self.rx_buf[offset..offset + len] };
         let tx = WgTxToken {
             tunnel: &mut self.tunnel,
             tx_buf: &mut self.tx_buf,

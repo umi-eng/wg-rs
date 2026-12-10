@@ -74,9 +74,7 @@ impl Tai64n {
         let tai_secs = secs.wrapping_add(TAI64_EPOCH_OFFSET);
         let s = tai_secs.to_be_bytes();
         let n = nanos.to_be_bytes();
-        Self([
-            s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], n[0], n[1], n[2], n[3],
-        ])
+        Self([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], n[0], n[1], n[2], n[3]])
     }
 
     /// Returns `true` if `self` is strictly newer than `other`.
@@ -112,23 +110,11 @@ mod tests {
         assert_eq!(Instant::from_millis(5), Instant(5));
         assert_eq!(Instant::default(), Instant(0));
 
-        assert_eq!(
-            t.saturating_add(Duration::from_secs(1)),
-            Instant::from_secs(3)
-        );
-        assert_eq!(
-            Instant(u64::MAX).saturating_add(Duration::from_millis(1)),
-            Instant(u64::MAX)
-        );
-        assert_eq!(
-            t.saturating_duration_since(Instant::from_secs(1)),
-            Duration::from_secs(1)
-        );
+        assert_eq!(t.saturating_add(Duration::from_secs(1)), Instant::from_secs(3));
+        assert_eq!(Instant(u64::MAX).saturating_add(Duration::from_millis(1)), Instant(u64::MAX));
+        assert_eq!(t.saturating_duration_since(Instant::from_secs(1)), Duration::from_secs(1));
         // Earlier timestamps saturate to zero instead of wrapping.
-        assert_eq!(
-            Instant::from_secs(1).saturating_duration_since(t),
-            Duration::ZERO
-        );
+        assert_eq!(Instant::from_secs(1).saturating_duration_since(t), Duration::ZERO);
     }
 
     #[test]
@@ -138,10 +124,7 @@ mod tests {
             Tai64n::from_unix(0, 0x1234_5678).as_bytes(),
             &[0x40, 0, 0, 0, 0, 0, 0, 0x0a, 0x12, 0x34, 0x56, 0x78]
         );
-        assert_eq!(
-            Tai64n::from_unix(1, 0),
-            Tai64n([0x40, 0, 0, 0, 0, 0, 0, 0x0b, 0, 0, 0, 0])
-        );
+        assert_eq!(Tai64n::from_unix(1, 0), Tai64n([0x40, 0, 0, 0, 0, 0, 0, 0x0b, 0, 0, 0, 0]));
         assert_eq!(Tai64n::default(), Tai64n::ZERO);
     }
 

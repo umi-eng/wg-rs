@@ -1,6 +1,8 @@
 //! AllowedIPs CIDR matching and inner IPv4/IPv6 header inspection.
 
-use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use core::net::IpAddr;
+use core::net::Ipv4Addr;
+use core::net::Ipv6Addr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoutingError {
@@ -18,17 +20,11 @@ pub struct AllowedIp {
 
 impl AllowedIp {
     pub const fn v4(addr: Ipv4Addr, prefix_len: u8) -> Self {
-        Self {
-            addr: IpAddr::V4(addr),
-            prefix_len: if prefix_len > 32 { 32 } else { prefix_len },
-        }
+        Self { addr: IpAddr::V4(addr), prefix_len: if prefix_len > 32 { 32 } else { prefix_len } }
     }
 
     pub const fn v6(addr: Ipv6Addr, prefix_len: u8) -> Self {
-        Self {
-            addr: IpAddr::V6(addr),
-            prefix_len: if prefix_len > 128 { 128 } else { prefix_len },
-        }
+        Self { addr: IpAddr::V6(addr), prefix_len: if prefix_len > 128 { 128 } else { prefix_len } }
     }
 
     /// Returns `true` if `ip` falls within this CIDR prefix.
@@ -79,20 +75,15 @@ pub fn parse_inner_ip(buf: &[u8]) -> Result<InnerIpHeader, RoutingError> {
             }
             let src = Ipv4Addr::new(buf[12], buf[13], buf[14], buf[15]);
             let dst = Ipv4Addr::new(buf[16], buf[17], buf[18], buf[19]);
-            Ok(InnerIpHeader {
-                src: IpAddr::V4(src),
-                dst: IpAddr::V4(dst),
-                total_len,
-            })
+            Ok(InnerIpHeader { src: IpAddr::V4(src), dst: IpAddr::V4(dst), total_len })
         }
         6 => {
             if buf.len() < 40 {
                 return Err(RoutingError::PacketTooShort);
             }
             let payload_len = u16::from_be_bytes([buf[4], buf[5]]) as usize;
-            let total_len = 40usize
-                .checked_add(payload_len)
-                .ok_or(RoutingError::InvalidTotalLength)?;
+            let total_len =
+                40usize.checked_add(payload_len).ok_or(RoutingError::InvalidTotalLength)?;
             if total_len > buf.len() {
                 return Err(RoutingError::InvalidTotalLength);
             }
@@ -180,52 +171,25 @@ mod tests {
             AllowedIp::v4(Ipv4Addr::new(10, 1, 2, 0), 24),
         ];
 
-        assert_eq!(
-            longest_match(&allowed, IpAddr::V4(Ipv4Addr::new(10, 1, 2, 9))),
-            Some(24)
-        );
-        assert_eq!(
-            longest_match(&allowed, IpAddr::V4(Ipv4Addr::new(10, 1, 9, 9))),
-            Some(16)
-        );
-        assert_eq!(
-            longest_match(&allowed, IpAddr::V4(Ipv4Addr::new(10, 9, 9, 9))),
-            Some(8)
-        );
-        assert_eq!(
-            longest_match(&allowed, IpAddr::V4(Ipv4Addr::new(11, 0, 0, 1))),
-            None
-        );
+        assert_eq!(longest_match(&allowed, IpAddr::V4(Ipv4Addr::new(10, 1, 2, 9))), Some(24));
+        assert_eq!(longest_match(&allowed, IpAddr::V4(Ipv4Addr::new(10, 1, 9, 9))), Some(16));
+        assert_eq!(longest_match(&allowed, IpAddr::V4(Ipv4Addr::new(10, 9, 9, 9))), Some(8));
+        assert_eq!(longest_match(&allowed, IpAddr::V4(Ipv4Addr::new(11, 0, 0, 1))), None);
         assert_eq!(longest_match(&[], IpAddr::V4(Ipv4Addr::LOCALHOST)), None);
     }
 
     #[test]
     fn parse_inner_ip_rejects_short_and_malformed_packets() {
-        assert_eq!(
-            parse_inner_ip(&[]).err(),
-            Some(RoutingError::PacketTooShort)
-        );
+        assert_eq!(parse_inner_ip(&[]).err(), Some(RoutingError::PacketTooShort));
 
         let v4 = ipv4_total(20);
-        assert_eq!(
-            parse_inner_ip(&v4[..19]).err(),
-            Some(RoutingError::PacketTooShort)
-        );
-        assert_eq!(
-            parse_inner_ip(&ipv4_total(19)).err(),
-            Some(RoutingError::InvalidTotalLength)
-        );
+        assert_eq!(parse_inner_ip(&v4[..19]).err(), Some(RoutingError::PacketTooShort));
+        assert_eq!(parse_inner_ip(&ipv4_total(19)).err(), Some(RoutingError::InvalidTotalLength));
         // The IP total length must not exceed the actual buffer.
-        assert_eq!(
-            parse_inner_ip(&ipv4_total(41)).err(),
-            Some(RoutingError::InvalidTotalLength)
-        );
+        assert_eq!(parse_inner_ip(&ipv4_total(41)).err(), Some(RoutingError::InvalidTotalLength));
 
         let v6 = ipv6_payload_len(24);
-        assert_eq!(
-            parse_inner_ip(&v6[..39]).err(),
-            Some(RoutingError::PacketTooShort)
-        );
+        assert_eq!(parse_inner_ip(&v6[..39]).err(), Some(RoutingError::PacketTooShort));
         assert_eq!(
             parse_inner_ip(&ipv6_payload_len(25)).err(),
             Some(RoutingError::InvalidTotalLength)
@@ -233,10 +197,7 @@ mod tests {
 
         let mut unknown = v4;
         unknown[0] = 0x70;
-        assert_eq!(
-            parse_inner_ip(&unknown).err(),
-            Some(RoutingError::UnknownIpVersion(7))
-        );
+        assert_eq!(parse_inner_ip(&unknown).err(), Some(RoutingError::UnknownIpVersion(7)));
     }
 
     #[test]
@@ -251,14 +212,8 @@ mod tests {
         assert_eq!(padded.total_len, 24);
 
         let hdr = parse_inner_ip(&ipv6_payload_len(24)).unwrap();
-        assert_eq!(
-            hdr.src,
-            IpAddr::V6(Ipv6Addr::new(0xfd00, 1, 2, 3, 4, 5, 6, 7))
-        );
-        assert_eq!(
-            hdr.dst,
-            IpAddr::V6(Ipv6Addr::new(0xfd00, 8, 9, 10, 11, 12, 13, 14))
-        );
+        assert_eq!(hdr.src, IpAddr::V6(Ipv6Addr::new(0xfd00, 1, 2, 3, 4, 5, 6, 7)));
+        assert_eq!(hdr.dst, IpAddr::V6(Ipv6Addr::new(0xfd00, 8, 9, 10, 11, 12, 13, 14)));
         assert_eq!(hdr.total_len, 64);
     }
 }

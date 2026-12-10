@@ -1,6 +1,7 @@
 //! WireGuard protocol timing constants and per-peer timer state machine.
 
-use crate::time::{Duration, Instant};
+use crate::time::Duration;
+use crate::time::Instant;
 
 pub const REKEY_AFTER_MESSAGES: u64 = 1 << 60;
 pub const REJECT_AFTER_MESSAGES: u64 = u64::MAX - (1 << 13) - 1;
@@ -258,13 +259,7 @@ mod tests {
         timers.on_handshake_initiated(t(0));
 
         assert_eq!(
-            timers.poll(
-                after(t(0), Duration(REKEY_ATTEMPT_TIME.0 - 1)),
-                None,
-                false,
-                0,
-                false
-            ),
+            timers.poll(after(t(0), Duration(REKEY_ATTEMPT_TIME.0 - 1)), None, false, 0, false),
             Some(TimerAction::SendHandshakeInitiation),
             "handshake is retransmitted while the attempt window is open"
         );
@@ -275,13 +270,7 @@ mod tests {
         assert_eq!(timers.handshake_attempts_started, None);
         assert_eq!(timers.last_handshake_sent, None);
         assert_eq!(
-            timers.poll(
-                after(t(0), Duration(REKEY_ATTEMPT_TIME.0 * 2)),
-                None,
-                false,
-                0,
-                false
-            ),
+            timers.poll(after(t(0), Duration(REKEY_ATTEMPT_TIME.0 * 2)), None, false, 0, false),
             None
         );
     }
@@ -293,13 +282,7 @@ mod tests {
         let keep_window = Duration(REJECT_AFTER_TIME.0 * 3);
 
         assert_eq!(
-            timers.poll(
-                after(created, Duration(keep_window.0 - 1)),
-                Some(created),
-                false,
-                0,
-                true
-            ),
+            timers.poll(after(created, Duration(keep_window.0 - 1)), Some(created), false, 0, true),
             None
         );
         assert_eq!(
@@ -314,13 +297,7 @@ mod tests {
         timers.on_handshake_initiated(t(0));
 
         assert_eq!(
-            timers.poll(
-                after(t(0), Duration(REKEY_TIMEOUT.0 - 1)),
-                None,
-                false,
-                0,
-                false
-            ),
+            timers.poll(after(t(0), Duration(REKEY_TIMEOUT.0 - 1)), None, false, 0, false),
             None
         );
         assert_eq!(
@@ -350,10 +327,7 @@ mod tests {
         let rekey_at = after(created, REKEY_AFTER_TIME);
 
         let mut initiator = PeerTimers::new(None);
-        assert_eq!(
-            initiator.poll(just_before, Some(created), true, 0, true),
-            None
-        );
+        assert_eq!(initiator.poll(just_before, Some(created), true, 0, true), None);
         assert_eq!(
             initiator.poll(rekey_at, Some(created), true, 0, true),
             Some(TimerAction::SendHandshakeInitiation)
@@ -361,10 +335,7 @@ mod tests {
 
         // Responders must not start a time-based rekey of their own.
         let mut responder = PeerTimers::new(None);
-        assert_eq!(
-            responder.poll(rekey_at, Some(created), false, 0, true),
-            None
-        );
+        assert_eq!(responder.poll(rekey_at, Some(created), false, 0, true), None);
         assert_eq!(
             responder.poll(created, Some(created), false, REKEY_AFTER_MESSAGES, true),
             Some(TimerAction::SendHandshakeInitiation)
@@ -397,13 +368,7 @@ mod tests {
         let mut timers = PeerTimers::new(None);
         timers.on_data_sent(t(100), false);
         assert_eq!(
-            timers.poll(
-                after(t(100), Duration(DEAD_PEER.0 - 1)),
-                Some(created),
-                false,
-                0,
-                true
-            ),
+            timers.poll(after(t(100), Duration(DEAD_PEER.0 - 1)), Some(created), false, 0, true),
             None
         );
         assert_eq!(
@@ -415,10 +380,7 @@ mod tests {
         let mut timers = PeerTimers::new(None);
         timers.on_data_sent(t(100), false);
         timers.on_data_received(t(101), true);
-        assert_eq!(
-            timers.poll(after(t(101), DEAD_PEER), Some(created), false, 0, true),
-            None
-        );
+        assert_eq!(timers.poll(after(t(101), DEAD_PEER), Some(created), false, 0, true), None);
     }
 
     #[test]
@@ -473,13 +435,7 @@ mod tests {
         timers.on_data_sent(t(10), true);
         timers.on_data_received(t(10), true);
         assert_eq!(
-            timers.poll(
-                after(t(10), Duration(PERSISTENT.0 - 1)),
-                Some(created),
-                false,
-                0,
-                true
-            ),
+            timers.poll(after(t(10), Duration(PERSISTENT.0 - 1)), Some(created), false, 0, true),
             None
         );
         assert_eq!(
@@ -513,24 +469,15 @@ mod tests {
         // Retransmit is sooner than the attempt window.
         let mut retransmit = PeerTimers::new(None);
         retransmit.on_handshake_initiated(t(0));
-        assert_eq!(
-            retransmit.next_deadline(None, false),
-            Some(after(t(0), REKEY_TIMEOUT))
-        );
+        assert_eq!(retransmit.next_deadline(None, false), Some(after(t(0), REKEY_TIMEOUT)));
 
         let mut attempt = PeerTimers::new(None);
         attempt.handshake_attempts_started = Some(t(0));
-        assert_eq!(
-            attempt.next_deadline(None, false),
-            Some(after(t(0), REKEY_ATTEMPT_TIME))
-        );
+        assert_eq!(attempt.next_deadline(None, false), Some(after(t(0), REKEY_ATTEMPT_TIME)));
 
         // Session timers: initiators rekey early, responders only on expiry.
         let timers = PeerTimers::new(None);
-        assert_eq!(
-            timers.next_deadline(Some(t(10)), true),
-            Some(after(t(10), REKEY_AFTER_TIME))
-        );
+        assert_eq!(timers.next_deadline(Some(t(10)), true), Some(after(t(10), REKEY_AFTER_TIME)));
         assert_eq!(
             timers.next_deadline(Some(t(10)), false),
             Some(after(t(10), Duration(REJECT_AFTER_TIME.0 * 3)))
@@ -539,19 +486,13 @@ mod tests {
         // Dead-peer detection.
         let mut dead_peer = PeerTimers::new(None);
         dead_peer.on_data_sent(t(20), false);
-        assert_eq!(
-            dead_peer.next_deadline(Some(t(10)), false),
-            Some(after(t(20), DEAD_PEER))
-        );
+        assert_eq!(dead_peer.next_deadline(Some(t(10)), false), Some(after(t(20), DEAD_PEER)));
 
         // Persistent keepalive.
         let mut keepalive = PeerTimers::new(Some(PERSISTENT));
         keepalive.on_data_sent(t(20), false);
         keepalive.on_data_received(t(20), true);
-        assert_eq!(
-            keepalive.next_deadline(Some(t(10)), false),
-            Some(after(t(20), PERSISTENT))
-        );
+        assert_eq!(keepalive.next_deadline(Some(t(10)), false), Some(after(t(20), PERSISTENT)));
 
         // Passive keepalive.
         let mut passive = PeerTimers::new(None);

@@ -1,9 +1,12 @@
 //! WireGuard wire packet layouts and zero-copy framing.
 
-use zerocopy::{
-    FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned,
-    byteorder::little_endian::{U32, U64},
-};
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
+use zerocopy::KnownLayout;
+use zerocopy::Unaligned;
+use zerocopy::byteorder::little_endian::U32;
+use zerocopy::byteorder::little_endian::U64;
 
 pub const MSG_HANDSHAKE_INITIATION: u8 = 1;
 pub const MSG_HANDSHAKE_RESPONSE: u8 = 2;
@@ -245,11 +248,7 @@ pub fn classify(buf: &[u8]) -> Result<PacketKind, WireError> {
 /// Rounds a plaintext length up to a multiple of 16 bytes (0 stays 0 for keepalives).
 #[inline]
 pub const fn padded_len(len: usize) -> usize {
-    if len == 0 {
-        0
-    } else {
-        (len + (PADDING_MULTIPLE - 1)) & !(PADDING_MULTIPLE - 1)
-    }
+    if len == 0 { 0 } else { (len + (PADDING_MULTIPLE - 1)) & !(PADDING_MULTIPLE - 1) }
 }
 
 /// Wire size of a transport data packet carrying `plaintext_len` bytes.
@@ -278,10 +277,7 @@ mod tests {
         );
         let mut long = [0u8; HANDSHAKE_INIT_SIZE + 1];
         long[HANDSHAKE_INIT_SIZE] = MSG_HANDSHAKE_INITIATION;
-        assert_eq!(
-            HandshakeInitiation::from_bytes(&long).err(),
-            Some(WireError::InvalidLength)
-        );
+        assert_eq!(HandshakeInitiation::from_bytes(&long).err(), Some(WireError::InvalidLength));
 
         buf[0] = MSG_HANDSHAKE_RESPONSE;
         assert_eq!(
@@ -291,10 +287,7 @@ mod tests {
 
         buf[0] = MSG_HANDSHAKE_INITIATION;
         buf[1] = 1;
-        assert_eq!(
-            HandshakeInitiation::from_bytes(&buf).err(),
-            Some(WireError::NonZeroReserved)
-        );
+        assert_eq!(HandshakeInitiation::from_bytes(&buf).err(), Some(WireError::NonZeroReserved));
     }
 
     #[test]
@@ -307,10 +300,7 @@ mod tests {
         let mut buf = [0u8; HANDSHAKE_INIT_SIZE + 4];
         buf[0] = MSG_HANDSHAKE_INITIATION;
         buf[HANDSHAKE_INIT_SIZE..].fill(0xFF);
-        HandshakeInitiation::from_bytes_mut(&mut buf)
-            .unwrap()
-            .sender_index
-            .set(7);
+        HandshakeInitiation::from_bytes_mut(&mut buf).unwrap().sender_index.set(7);
         assert_eq!(
             HandshakeInitiation::from_bytes(&buf[..HANDSHAKE_INIT_SIZE])
                 .unwrap()
@@ -341,10 +331,7 @@ mod tests {
         );
         buf[0] = MSG_HANDSHAKE_RESPONSE;
         buf[3] = 9;
-        assert_eq!(
-            HandshakeResponse::from_bytes(&buf).err(),
-            Some(WireError::NonZeroReserved)
-        );
+        assert_eq!(HandshakeResponse::from_bytes(&buf).err(), Some(WireError::NonZeroReserved));
         assert_eq!(
             HandshakeResponse::from_bytes_mut(&mut buf[..HANDSHAKE_RESP_SIZE - 1]).err(),
             Some(WireError::TooShort)
@@ -369,10 +356,7 @@ mod tests {
         );
         buf[0] = MSG_COOKIE_REPLY;
         buf[2] = 1;
-        assert_eq!(
-            CookieReply::from_bytes(&buf).err(),
-            Some(WireError::NonZeroReserved)
-        );
+        assert_eq!(CookieReply::from_bytes(&buf).err(), Some(WireError::NonZeroReserved));
         assert_eq!(
             CookieReply::from_bytes_mut(&mut buf[..COOKIE_REPLY_SIZE - 1]).err(),
             Some(WireError::TooShort)
@@ -404,10 +388,7 @@ mod tests {
         );
         buf[0] = MSG_TRANSPORT_DATA;
         buf[2] = 1;
-        assert_eq!(
-            TransportHeader::parse(&buf).err(),
-            Some(WireError::NonZeroReserved)
-        );
+        assert_eq!(TransportHeader::parse(&buf).err(), Some(WireError::NonZeroReserved));
     }
 
     #[test]
@@ -437,10 +418,7 @@ mod tests {
             classify(&[MSG_TRANSPORT_DATA, 0, 0, 1]).err(),
             Some(WireError::NonZeroReserved)
         );
-        assert_eq!(
-            classify(&[9, 0, 0, 0]).err(),
-            Some(WireError::InvalidMessageType(9))
-        );
+        assert_eq!(classify(&[9, 0, 0, 0]).err(), Some(WireError::InvalidMessageType(9)));
 
         let mut init = [0u8; HANDSHAKE_INIT_SIZE];
         init[0] = MSG_HANDSHAKE_INITIATION;
@@ -469,10 +447,7 @@ mod tests {
         let mut transport = [0u8; TRANSPORT_OVERHEAD + 16];
         transport[0] = MSG_TRANSPORT_DATA;
         assert_eq!(classify(&transport).unwrap(), PacketKind::TransportData);
-        assert_eq!(
-            classify(&transport[..TRANSPORT_OVERHEAD - 1]).err(),
-            Some(WireError::TooShort)
-        );
+        assert_eq!(classify(&transport[..TRANSPORT_OVERHEAD - 1]).err(), Some(WireError::TooShort));
     }
 
     #[test]

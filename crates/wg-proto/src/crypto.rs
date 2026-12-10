@@ -202,13 +202,19 @@ pub fn kdf3<C: Crypto>(
 
 #[cfg(feature = "software-crypto")]
 mod software {
-    use super::{Crypto, CryptoError};
-    use blake2::{
-        Blake2s256, Blake2sMac,
-        digest::{Digest, KeyInit as DigestKeyInit, Mac, consts::U16},
-    };
-    use chacha20poly1305::{ChaCha20Poly1305, XChaCha20Poly1305, aead::AeadInOut};
-    use x25519_dalek::{PublicKey as X25519Public, StaticSecret};
+    use super::Crypto;
+    use super::CryptoError;
+    use blake2::Blake2s256;
+    use blake2::Blake2sMac;
+    use blake2::digest::Digest;
+    use blake2::digest::KeyInit as DigestKeyInit;
+    use blake2::digest::Mac;
+    use blake2::digest::consts::U16;
+    use chacha20poly1305::ChaCha20Poly1305;
+    use chacha20poly1305::XChaCha20Poly1305;
+    use chacha20poly1305::aead::AeadInOut;
+    use x25519_dalek::PublicKey as X25519Public;
+    use x25519_dalek::StaticSecret;
 
     /// Pure-Rust `no_std` software implementation of [`Crypto`].
     #[derive(Debug, Default, Clone, Copy)]
@@ -386,10 +392,7 @@ mod tests {
         let pub_a = crypto.public_key(&priv_a);
         let pub_b = crypto.public_key(&priv_b);
 
-        assert_eq!(
-            crypto.dh(&priv_a, &pub_b).unwrap(),
-            crypto.dh(&priv_b, &pub_a).unwrap()
-        );
+        assert_eq!(crypto.dh(&priv_a, &pub_b).unwrap(), crypto.dh(&priv_b, &pub_a).unwrap());
 
         // All-zero (and other small-order) public keys yield a zero shared secret.
         assert_eq!(crypto.dh(&priv_a, &[0u8; 32]), Err(CryptoError::InvalidKey));
@@ -402,10 +405,7 @@ mod tests {
     #[test]
     fn software_hash_concatenates_inputs() {
         let mut crypto = SoftwareCrypto;
-        assert_eq!(
-            crypto.blake2s_256(&[b"ab", b"cd", b"ef"]),
-            crypto.blake2s_256(&[b"abcdef"])
-        );
+        assert_eq!(crypto.blake2s_256(&[b"ab", b"cd", b"ef"]), crypto.blake2s_256(&[b"abcdef"]));
         assert_eq!(
             crypto.blake2s_mac_128(&[0x01u8; 16], &[b"ab", b"cd"]),
             crypto.blake2s_mac_128(&[0x01u8; 16], &[b"abcd"])
@@ -429,9 +429,7 @@ mod tests {
         let ciphertext = buf;
         assert_ne!(ciphertext, plaintext);
 
-        crypto
-            .aead_decrypt_in_place(&key, &nonce, b"aad", &mut buf, &tag)
-            .unwrap();
+        crypto.aead_decrypt_in_place(&key, &nonce, b"aad", &mut buf, &tag).unwrap();
         assert_eq!(buf, plaintext);
 
         let mut tampered_tag = tag;
@@ -462,9 +460,7 @@ mod tests {
         let tag = crypto.xaead_encrypt_in_place(&key, &nonce, b"mac1", &mut buf);
         let ciphertext = buf;
 
-        crypto
-            .xaead_decrypt_in_place(&key, &nonce, b"mac1", &mut buf, &tag)
-            .unwrap();
+        crypto.xaead_decrypt_in_place(&key, &nonce, b"mac1", &mut buf, &tag).unwrap();
         assert_eq!(buf, plaintext);
 
         let mut buf = ciphertext;
