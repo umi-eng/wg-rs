@@ -1,0 +1,20 @@
+[package]
+name = "wg-smoltcp"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+# smoltcp requires 1.91, above the workspace MSRV that wg-proto upholds.
+rust-version = "1.91"
+description = "no_std smoltcp Device adapter for wg-proto"
+
+[features]
+default = ["software-crypto", "proto-ipv4"]
+software-crypto = ["wg-proto/software-crypto"]
+proto-ipv4 = ["smoltcp/proto-ipv4"]
+proto-ipv6 = ["smoltcp/proto-ipv6"]
+alloc = ["wg-proto/alloc", "smoltcp/alloc"]
+std = ["alloc", "wg-proto/std", "smoltcp/std"]
+
+[dependencies]
+wg-proto.workspace = true
+smoltcp = { workspace = true, features = ["medium-ip", "socket-udp"] }

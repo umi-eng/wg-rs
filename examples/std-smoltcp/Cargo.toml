@@ -1,0 +1,13 @@
+[package]
+name = "std-smoltcp"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.91"
+publish = false
+description = "Userspace std + smoltcp WireGuard example"
+
+[dependencies]
+wg-proto = { workspace = true, features = ["std", "software-crypto"] }
+wg-smoltcp = { workspace = true, features = ["std", "proto-ipv4"] }
+smoltcp = { workspace = true, features = ["std", "medium-ip", "proto-ipv4", "socket-udp"] }

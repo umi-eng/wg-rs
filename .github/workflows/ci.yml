@@ -32,8 +32,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `stable` plus the workspace MSRV (`rust-version` in Cargo.toml).
-        rust: [stable, "1.88"]
+        # `stable`, plus the MSRV of the crates that uphold it (`rust-version`
+        # in Cargo.toml). The smoltcp crates need 1.91 and are excluded there.
+        include:
+          - rust: stable
+            exclude: ""
+          - rust: "1.88"
+            exclude: "--exclude wg-smoltcp --exclude std-smoltcp"
     steps:
       - uses: actions/checkout@v4
 
@@ -47,7 +52,8 @@ jobs:
       - name: Clippy (all features)
         run: >-
           cargo +${{ matrix.rust }} clippy
-          --workspace --all-targets --all-features --locked -- -D warnings
+          --workspace --all-targets --all-features --locked
+          ${{ matrix.exclude }} -- -D warnings
 
       - name: Clippy (no_std, default features off)
         run: >-

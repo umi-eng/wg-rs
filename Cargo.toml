@@ -2,16 +2,23 @@
 resolver = "3"
 members = [
     "crates/wg-proto",
+    "crates/wg-smoltcp",
     "crates/wg-interop",
+    "examples/std-smoltcp",
+]
+exclude = [
+    "examples/pico2w-embassy",
 ]
 
 [workspace.package]
 edition = "2024"
 license = "MIT OR Apache-2.0"
-rust-version = "1.88"
+rust-version = "1.85"
 
 [workspace.dependencies]
-wg-proto = { path = "crates/wg-proto" }
+wg-proto = { path = "crates/wg-proto", default-features = false }
+wg-smoltcp = { path = "crates/wg-smoltcp", default-features = false }
+smoltcp = { version = "0.13", default-features = false }
 zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
 managed = { version = "0.8", default-features = false }
 subtle = { version = "2.6", default-features = false }
