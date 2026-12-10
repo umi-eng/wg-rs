@@ -299,22 +299,6 @@ async fn main(spawner: Spawner) {
 
     info!("WireGuard + smoltcp inner stack initialized (10.0.0.2/24, HTTP :80, UDP echo :7777)");
 
-    info!("Scanning 2.4 GHz Wi-Fi networks...");
-    {
-        let mut scanner = control.scan(Default::default()).await;
-        while let Some(bss) = scanner.next().await {
-            if let Ok(ssid_str) = core::str::from_utf8(&bss.ssid[..bss.ssid_len as usize])
-                && !ssid_str.is_empty()
-            {
-                info!(
-                    "  SSID: {:?} | RSSI: {} dBm | BSSID: {:02x}",
-                    ssid_str, bss.rssi, bss.bssid
-                );
-            }
-        }
-    }
-    info!("Wi-Fi scan complete.");
-
     let Some(ssid) = option_env!("WIFI_SSID") else {
         info!("WIFI_SSID not set at build time; hardware init + wg-smoltcp ready.");
         loop {
