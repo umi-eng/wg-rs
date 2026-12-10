@@ -1,0 +1,308 @@
+//! `no_std` `smoltcp::phy::Device` (`Medium::Ip`) adapter for [`wg_proto::Tunnel`].
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+use smoltcp::{
+    phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken},
+    time::Instant as SmolInstant,
+};
+use wg_proto::{
+    Crypto, DecapResult, EncapResult, HANDSHAKE_INIT_SIZE, Instant as WgInstant, Random,
+    TRANSPORT_HEADER_SIZE, TRANSPORT_OVERHEAD, Tai64n, TimerAction, Tunnel, TunnelError,
+    padded_len,
+};
+
+/// Default WireGuard inner MTU (1500 - 20 IPv4 - 8 UDP - 32 WG = 1440; 1420 leaves IPv6 margin).
+pub const DEFAULT_MTU: usize = 1420;
+
+/// Wire buffer size needed for an inner packet of `MTU` bytes (`16 + padded(MTU) + 16`).
+pub const fn wire_buf_size(mtu: usize) -> usize {
+    TRANSPORT_OVERHEAD + padded_len(mtu)
+}
+
+/// Result of feeding an incoming UDP datagram into [`WgDevice`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IngestResult {
+    /// Decrypted inner IP packet is staged for the next `smoltcp` `Interface::poll`.
+    PacketReady { peer_idx: usize },
+    /// Protocol reply was written into `reply_buf[..len]` and must be sent back to the sender.
+    SendReply {
+        peer_idx: Option<usize>,
+        len: usize,
+    },
+    /// Valid keepalive received; no inner packet to deliver.
+    Keepalive { peer_idx: usize },
+    /// Control message processed (e.g. `CookieReply`); nothing to send.
+    Done,
+}
+
+/// Converts a `wg_proto::Instant` (ms) to a `smoltcp::time::Instant` (us).
+#[inline]
+pub fn to_smoltcp_instant(now: WgInstant) -> SmolInstant {
+    SmolInstant::from_millis(now.as_millis() as i64)
+}
+
+/// Converts a `smoltcp::time::Instant` to a `wg_proto::Instant`.
+#[inline]
+pub fn from_smoltcp_instant(now: SmolInstant) -> WgInstant {
+    WgInstant::from_millis(now.total_millis().max(0) as u64)
+}
+
+/// `smoltcp` Layer-3 IP device backed by a [`wg_proto::Tunnel`].
+///
+/// Uses fixed-size staging buffers (`BUF_SIZE >= wire_buf_size(MTU)`) so no heap
+/// allocation is required.
+pub struct WgDevice<
+    'a,
+    C: Crypto,
+    const MTU: usize = DEFAULT_MTU,
+    const BUF_SIZE: usize = 1488,
+    const REPLAY_WORDS: usize = 32,
+> {
+    tunnel: Tunnel<'a, C, REPLAY_WORDS>,
+    rx_buf: [u8; BUF_SIZE],
+    rx_ready: Option<(usize, usize)>,
+    tx_buf: [u8; BUF_SIZE],
+    tx_ready: Option<(usize, usize)>,
+    handshake_needed: Option<usize>,
+}
+
+impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS: usize>
+    WgDevice<'a, C, MTU, BUF_SIZE, REPLAY_WORDS>
+{
+    pub fn new(tunnel: Tunnel<'a, C, REPLAY_WORDS>) -> Self {
+        assert!(
+            BUF_SIZE >= wire_buf_size(MTU),
+            "BUF_SIZE must be >= wire_buf_size(MTU)"
+        );
+        Self {
+            tunnel,
+            rx_buf: [0u8; BUF_SIZE],
+            rx_ready: None,
+            tx_buf: [0u8; BUF_SIZE],
+            tx_ready: None,
+            handshake_needed: None,
+        }
+    }
+
+    pub fn tunnel(&self) -> &Tunnel<'a, C, REPLAY_WORDS> {
+        &self.tunnel
+    }
+
+    pub fn tunnel_mut(&mut self) -> &mut Tunnel<'a, C, REPLAY_WORDS> {
+        &mut self.tunnel
+    }
+
+    /// Returns a mutable reference to the RX staging buffer so the outer UDP socket
+    /// can receive directly into it for zero-copy decryption via [`Self::ingest_rx_buf`].
+    pub fn rx_buf_mut(&mut self) -> &mut [u8] {
+        &mut self.rx_buf
+    }
+
+    /// Returns `true` if a decrypted inner IP packet is waiting for `smoltcp` to consume.
+    pub fn has_rx_packet(&self) -> bool {
+        self.rx_ready.is_some()
+    }
+
+    /// Processes `len` bytes already written into [`Self::rx_buf_mut`].
+    pub fn ingest_rx_buf(
+        &mut self,
+        len: usize,
+        src_addr: &[u8],
+        now: WgInstant,
+        rng: &mut impl Random,
+        reply_buf: &mut [u8],
+    ) -> Result<IngestResult, TunnelError> {
+        if len > BUF_SIZE {
+            return Err(TunnelError::BufferTooSmall);
+        }
+        match self.tunnel.decapsulate_in_place(
+            &mut self.rx_buf[..len],
+            src_addr,
+            now,
+            rng,
+            reply_buf,
+        )? {
+            DecapResult::InnerPacket {
+                peer_idx,
+                offset,
+                len,
+            } => {
+                self.rx_ready = Some((offset, len));
+                Ok(IngestResult::PacketReady { peer_idx })
+            }
+            DecapResult::SendReply { peer_idx, len } => {
+                Ok(IngestResult::SendReply { peer_idx, len })
+            }
+            DecapResult::Keepalive { peer_idx } => Ok(IngestResult::Keepalive { peer_idx }),
+            DecapResult::Done => Ok(IngestResult::Done),
+        }
+    }
+
+    /// Copies `datagram` into the internal RX buffer and processes it.
+    pub fn ingest_udp(
+        &mut self,
+        datagram: &[u8],
+        src_addr: &[u8],
+        now: WgInstant,
+        rng: &mut impl Random,
+        reply_buf: &mut [u8],
+    ) -> Result<IngestResult, TunnelError> {
+        if datagram.len() > BUF_SIZE {
+            return Err(TunnelError::BufferTooSmall);
+        }
+        self.rx_buf[..datagram.len()].copy_from_slice(datagram);
+        self.ingest_rx_buf(datagram.len(), src_addr, now, rng, reply_buf)
+    }
+
+    /// Takes an encrypted outbound WireGuard packet produced by `smoltcp`, if any.
+    pub fn take_tx(&mut self) -> Option<(usize, &[u8])> {
+        let (peer_idx, len) = self.tx_ready.take()?;
+        Some((peer_idx, &self.tx_buf[..len]))
+    }
+
+    /// Returns a peer index that needs a handshake initiated due to an outbound packet.
+    pub fn take_handshake_needed(&mut self) -> Option<usize> {
+        self.handshake_needed.take()
+    }
+
+    /// Drives WireGuard timers and writes any due handshake initiation or keepalive into `out_buf`.
+    ///
+    /// Returns `Some((peer_idx, len))` if `out_buf[..len]` should be sent over UDP.
+    pub fn poll_timers(
+        &mut self,
+        now: WgInstant,
+        tai64n: Tai64n,
+        rng: &mut impl Random,
+        out_buf: &mut [u8],
+    ) -> Result<Option<(usize, usize)>, TunnelError> {
+        let Some(ev) = self.tunnel.poll_timers(now) else {
+            return Ok(None);
+        };
+        match ev.action {
+            TimerAction::SendHandshakeInitiation => {
+                if out_buf.len() < HANDSHAKE_INIT_SIZE {
+                    return Err(TunnelError::BufferTooSmall);
+                }
+                let len = self
+                    .tunnel
+                    .initiate_handshake(ev.peer_idx, now, tai64n, rng, out_buf)?;
+                Ok(Some((ev.peer_idx, len)))
+            }
+            TimerAction::SendKeepalive => {
+                match self.tunnel.encapsulate_keepalive(ev.peer_idx, out_buf, now)? {
+                    EncapResult::SendPacket { peer_idx, len, .. } => Ok(Some((peer_idx, len))),
+                    EncapResult::NeedsHandshake { .. } => Ok(None),
+                }
+            }
+            TimerAction::ZeroKeys => Ok(None),
+        }
+    }
+
+    /// Earliest instant at which [`Self::poll_timers`] may need to run.
+    pub fn next_deadline(&self) -> Option<WgInstant> {
+        self.tunnel.next_deadline()
+    }
+}
+
+pub struct WgRxToken<'a> {
+    buf: &'a mut [u8],
+}
+
+impl RxToken for WgRxToken<'_> {
+    fn consume<R, F>(self, f: F) -> R
+    where
+        F: FnOnce(&[u8]) -> R,
+    {
+        f(self.buf)
+    }
+}
+
+pub struct WgTxToken<'a, 't, C: Crypto, const BUF_SIZE: usize, const REPLAY_WORDS: usize> {
+    tunnel: &'a mut Tunnel<'t, C, REPLAY_WORDS>,
+    tx_buf: &'a mut [u8; BUF_SIZE],
+    tx_ready: &'a mut Option<(usize, usize)>,
+    handshake_needed: &'a mut Option<usize>,
+    now: WgInstant,
+}
+
+impl<C: Crypto, const BUF_SIZE: usize, const REPLAY_WORDS: usize> TxToken
+    for WgTxToken<'_, '_, C, BUF_SIZE, REPLAY_WORDS>
+{
+    fn consume<R, F>(self, len: usize, f: F) -> R
+    where
+        F: FnOnce(&mut [u8]) -> R,
+    {
+        let start = TRANSPORT_HEADER_SIZE;
+        let end = start + len;
+        let res = f(&mut self.tx_buf[start..end]);
+
+        match self.tunnel.encapsulate_in_place(self.tx_buf, len, self.now) {
+            Ok(EncapResult::SendPacket {
+                peer_idx,
+                len: wire_len,
+                ..
+            }) => {
+                *self.tx_ready = Some((peer_idx, wire_len));
+            }
+            Ok(EncapResult::NeedsHandshake { peer_idx }) => {
+                *self.handshake_needed = Some(peer_idx);
+            }
+            Err(_) => {}
+        }
+
+        res
+    }
+}
+
+impl<'t, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS: usize> Device
+    for WgDevice<'t, C, MTU, BUF_SIZE, REPLAY_WORDS>
+{
+    type RxToken<'a>
+        = WgRxToken<'a>
+    where
+        Self: 'a;
+    type TxToken<'a>
+        = WgTxToken<'a, 't, C, BUF_SIZE, REPLAY_WORDS>
+    where
+        Self: 'a;
+
+    fn receive(&mut self, timestamp: SmolInstant) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
+        if self.tx_ready.is_some() {
+            return None;
+        }
+        let (offset, len) = self.rx_ready.take()?;
+        let rx = WgRxToken {
+            buf: &mut self.rx_buf[offset..offset + len],
+        };
+        let tx = WgTxToken {
+            tunnel: &mut self.tunnel,
+            tx_buf: &mut self.tx_buf,
+            tx_ready: &mut self.tx_ready,
+            handshake_needed: &mut self.handshake_needed,
+            now: from_smoltcp_instant(timestamp),
+        };
+        Some((rx, tx))
+    }
+
+    fn transmit(&mut self, timestamp: SmolInstant) -> Option<Self::TxToken<'_>> {
+        if self.tx_ready.is_some() {
+            return None;
+        }
+        Some(WgTxToken {
+            tunnel: &mut self.tunnel,
+            tx_buf: &mut self.tx_buf,
+            tx_ready: &mut self.tx_ready,
+            handshake_needed: &mut self.handshake_needed,
+            now: from_smoltcp_instant(timestamp),
+        })
+    }
+
+    fn capabilities(&self) -> DeviceCapabilities {
+        let mut caps = DeviceCapabilities::default();
+        caps.medium = Medium::Ip;
+        caps.max_transmission_unit = MTU;
+        caps
+    }
+}
