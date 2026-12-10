@@ -66,7 +66,10 @@ fn now_wg() -> WgInstant {
 fn now_tai64n() -> Tai64n {
     let us = EmbassyInstant::now().as_micros();
     // Base offset > 2024 Unix epoch + monotonic uptime; persist boot counter in flash for production.
-    Tai64n::from_unix(1_700_000_000 + (us / 1_000_000), ((us % 1_000_000) * 1_000) as u32)
+    Tai64n::from_unix(
+        1_700_000_000 + (us / 1_000_000),
+        ((us % 1_000_000) * 1_000) as u32,
+    )
 }
 
 const fn parse_hex_32(s: &str) -> [u8; 32] {
@@ -199,7 +202,11 @@ async fn main(spawner: Spawner) {
     .expect("valid WireGuard peer key");
 
     let mut peers = [peer];
-    let tunnel = Tunnel::new(SoftwareCrypto, local_priv, ManagedSlice::Borrowed(&mut peers));
+    let tunnel = Tunnel::new(
+        SoftwareCrypto,
+        local_priv,
+        ManagedSlice::Borrowed(&mut peers),
+    );
     // 4-word (256-bit) replay filter keeps per-session RAM tiny on MCU.
     let mut wg_dev: WgDevice<'_, SoftwareCrypto, 1420, 1488, 4> = WgDevice::new(tunnel);
 
@@ -210,7 +217,10 @@ async fn main(spawner: Spawner) {
     );
     iface.update_ip_addrs(|addrs| {
         addrs
-            .push(IpCidr::new(IpAddress::Ipv4(Ipv4Address::new(10, 0, 0, 2)), 24))
+            .push(IpCidr::new(
+                IpAddress::Ipv4(Ipv4Address::new(10, 0, 0, 2)),
+                24,
+            ))
             .unwrap();
     });
 
@@ -333,28 +343,27 @@ async fn main(spawner: Spawner) {
         let now = now_wg();
 
         // Drain incoming outer UDP datagram.
-        if outer_udp.may_recv() && !wg_dev.has_rx_packet() {
-            if let Ok((n, meta)) = outer_udp.recv_from(wg_dev.rx_buf_mut()).await {
-                let mut addr_bytes = [0u8; 6];
-                let embassy_net::IpAddress::Ipv4(v4) = meta.endpoint.addr;
-                addr_bytes[..4].copy_from_slice(&v4.octets());
-                addr_bytes[4..6].copy_from_slice(&meta.endpoint.port.to_be_bytes());
+        if outer_udp.may_recv()
+            && !wg_dev.has_rx_packet()
+            && let Ok((n, meta)) = outer_udp.recv_from(wg_dev.rx_buf_mut()).await
+        {
+            let mut addr_bytes = [0u8; 6];
+            let embassy_net::IpAddress::Ipv4(v4) = meta.endpoint.addr;
+            addr_bytes[..4].copy_from_slice(&v4.octets());
+            addr_bytes[4..6].copy_from_slice(&meta.endpoint.port.to_be_bytes());
 
-                if let Ok(res) =
-                    wg_dev.ingest_rx_buf(n, &addr_bytes, now, &mut rng, &mut reply_buf)
-                {
-                    match res {
-                        IngestResult::SendReply { peer_idx, len } => {
-                            if peer_idx.is_some() {
-                                peer_ep = Some(meta.endpoint);
-                            }
-                            let _ = outer_udp.send_to(&reply_buf[..len], meta.endpoint).await;
-                        }
-                        IngestResult::PacketReady { .. } | IngestResult::Keepalive { .. } => {
+            if let Ok(res) = wg_dev.ingest_rx_buf(n, &addr_bytes, now, &mut rng, &mut reply_buf) {
+                match res {
+                    IngestResult::SendReply { peer_idx, len } => {
+                        if peer_idx.is_some() {
                             peer_ep = Some(meta.endpoint);
                         }
-                        IngestResult::Done => {}
+                        let _ = outer_udp.send_to(&reply_buf[..len], meta.endpoint).await;
                     }
+                    IngestResult::PacketReady { .. } | IngestResult::Keepalive { .. } => {
+                        peer_ep = Some(meta.endpoint);
+                    }
+                    IngestResult::Done => {}
                 }
             }
         }

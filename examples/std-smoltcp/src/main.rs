@@ -120,7 +120,11 @@ impl Node {
 
         let epoch = StdInstant::now();
         let config = Config::new(HardwareAddress::Ip);
-        let mut iface = Interface::new(config, &mut device, to_smoltcp_instant(WgInstant::from_millis(0)));
+        let mut iface = Interface::new(
+            config,
+            &mut device,
+            to_smoltcp_instant(WgInstant::from_millis(0)),
+        );
         iface.update_ip_addrs(|addrs| {
             let o = inner_ip.octets();
             addrs
@@ -169,13 +173,10 @@ impl Node {
             match self.outer.recv_from(self.device.rx_buf_mut()) {
                 Ok((n, src)) => {
                     let src_bytes = encode_addr(src, &mut addr_buf);
-                    if let Ok(res) = self.device.ingest_rx_buf(
-                        n,
-                        src_bytes,
-                        now,
-                        &mut self.rng,
-                        &mut reply_buf,
-                    ) {
+                    if let Ok(res) =
+                        self.device
+                            .ingest_rx_buf(n, src_bytes, now, &mut self.rng, &mut reply_buf)
+                    {
                         match res {
                             IngestResult::SendReply { peer_idx, len } => {
                                 if peer_idx.is_some() {
@@ -270,7 +271,10 @@ fn run_loopback() {
         .tunnel_mut()
         .initiate_handshake(0, now, now_tai64n(), &mut client.rng, &mut init_buf)
         .unwrap();
-    client.outer.send_to(&init_buf[..len], server_outer).unwrap();
+    client
+        .outer
+        .send_to(&init_buf[..len], server_outer)
+        .unwrap();
 
     // Drive handshake to completion.
     for _ in 0..20 {

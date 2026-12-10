@@ -27,10 +27,7 @@ pub enum IngestResult {
     /// Decrypted inner IP packet is staged for the next `smoltcp` `Interface::poll`.
     PacketReady { peer_idx: usize },
     /// Protocol reply was written into `reply_buf[..len]` and must be sent back to the sender.
-    SendReply {
-        peer_idx: Option<usize>,
-        len: usize,
-    },
+    SendReply { peer_idx: Option<usize>, len: usize },
     /// Valid keepalive received; no inner packet to deliver.
     Keepalive { peer_idx: usize },
     /// Control message processed (e.g. `CookieReply`); nothing to send.
@@ -191,7 +188,10 @@ impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
                 Ok(Some((ev.peer_idx, len)))
             }
             TimerAction::SendKeepalive => {
-                match self.tunnel.encapsulate_keepalive(ev.peer_idx, out_buf, now)? {
+                match self
+                    .tunnel
+                    .encapsulate_keepalive(ev.peer_idx, out_buf, now)?
+                {
                     EncapResult::SendPacket { peer_idx, len, .. } => Ok(Some((peer_idx, len))),
                     EncapResult::NeedsHandshake { .. } => Ok(None),
                 }
@@ -268,7 +268,10 @@ impl<'t, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
     where
         Self: 'a;
 
-    fn receive(&mut self, timestamp: SmolInstant) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
+    fn receive(
+        &mut self,
+        timestamp: SmolInstant,
+    ) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
         if self.tx_ready.is_some() {
             return None;
         }
