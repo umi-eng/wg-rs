@@ -15,7 +15,8 @@ SECTIONS {
 
 } INSERT AFTER .vector_table;
 
-_stext = ADDR(.start_block) + SIZEOF(.start_block);
+/* Place .text after the boot info, aligned to its own alignment. */
+_stext = ALIGN(ADDR(.start_block) + SIZEOF(.start_block), ALIGNOF(.text));
 
 SECTIONS {
     .bi_entries : ALIGN(4)

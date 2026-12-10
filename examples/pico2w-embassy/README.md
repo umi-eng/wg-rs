@@ -16,6 +16,39 @@ brew install wireguard-tools wireguard-go
 
 Connect the Pico 2 W to a CMSIS-DAP debug probe and verify `probe-rs list` sees it.
 
+## Benchmarks
+
+`--features bench` times every WireGuard primitive at boot and logs it over RTT:
+
+```sh
+cargo run --release --features bench
+```
+
+RP2350 at 150 MHz, software crypto:
+
+| Operation | Cost |
+| --- | --- |
+| BLAKE2s-256, 128 B | 29 µs |
+| BLAKE2s MAC-128, 148 B | 54 µs |
+| ChaCha20-Poly1305 encrypt, 128 B | 67 µs |
+| ChaCha20-Poly1305 encrypt, 1280 B | 465 µs |
+| Tunnel encrypt, 84 B inner packet | 62 µs |
+| Tunnel encrypt, 1200 B inner packet | 439 µs |
+| X25519 DH | 14.8 ms |
+| Handshake initiation | 30.8 ms |
+
+A transport packet costs ~60 µs and a handshake ~60-90 ms (4 X25519 runs per side).
+
+Runtime latency is logged per request (`HTTP <n>B request, response queued in <t> us`);
+`DEFMT_LOG=debug` also reports WireGuard decapsulation time per datagram.
+
+For code size, always measure the release build — `cargo bloat` defaults to debug,
+where `blake2` alone reports 83 KiB instead of its 4.1 KiB in release:
+
+```sh
+cargo bloat --release -n 10
+```
+
 ## 1. Generate Keys
 
 ```sh
