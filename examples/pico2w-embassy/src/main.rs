@@ -3,7 +3,9 @@
 #![no_std]
 #![no_main]
 
+use core::future::Future;
 use core::net::{Ipv4Addr, SocketAddrV4};
+use core::task::{Context, Poll, Waker};
 use cyw43::JoinOptions;
 use cyw43_pio::{PioSpi, RM2_CLOCK_DIVIDER};
 use defmt::{info, warn};
@@ -35,6 +37,9 @@ use wg_proto::{
     PeerConfig, PublicKey, Random, SecretKey, SoftwareCrypto, Tai64n, Tunnel,
 };
 use wg_smoltcp::{IngestResult, WgDevice, to_smoltcp_instant};
+#[cfg(feature = "bench")]
+mod bench;
+
 use {defmt_rtt as _, panic_probe as _};
 
 #[unsafe(link_section = ".bi_entries")]
@@ -56,6 +61,48 @@ struct HardwareRng(RoscRng);
 impl Random for HardwareRng {
     fn fill_bytes(&mut self, dest: &mut [u8]) {
         self.0.fill_bytes(dest);
+    }
+}
+
+const MAX_DATAGRAMS_PER_POLL: usize = 8;
+
+fn tcp_state_name(state: smol_tcp::State) -> &'static str {
+    match state {
+        smol_tcp::State::Closed => "closed",
+        smol_tcp::State::Listen => "listen",
+        smol_tcp::State::SynReceived => "syn-received",
+        smol_tcp::State::SynSent => "syn-sent",
+        smol_tcp::State::Established => "established",
+        smol_tcp::State::FinWait1 => "fin-wait-1",
+        smol_tcp::State::FinWait2 => "fin-wait-2",
+        smol_tcp::State::CloseWait => "close-wait",
+        smol_tcp::State::Closing => "closing",
+        smol_tcp::State::LastAck => "last-ack",
+        smol_tcp::State::TimeWait => "time-wait",
+    }
+}
+
+/// Runs `fut` and warns if it blocks the loop for long enough to matter. A slow
+/// `send_to` means the CYW43 TX path stalled, not that crypto is slow.
+async fn timed<T>(label: &str, fut: impl Future<Output = T>) -> T {
+    let started = EmbassyInstant::now();
+    let out = fut.await;
+    let us = started.elapsed().as_micros();
+    if us > 20_000 {
+        warn!("{} blocked for {} us", label, us);
+    }
+    out
+}
+
+/// Non-blocking receive; `embassy-net` exposes no `try_recv_from`.
+fn try_recv_from(
+    socket: &UdpSocket<'_>,
+    buf: &mut [u8],
+) -> Option<(usize, embassy_net::udp::UdpMetadata)> {
+    let mut cx = Context::from_waker(Waker::noop());
+    match socket.poll_recv_from(buf, &mut cx) {
+        Poll::Ready(Ok(datagram)) => Some(datagram),
+        _ => None,
     }
 }
 
@@ -129,6 +176,9 @@ async fn net_task(mut runner: embassy_net::Runner<'static, cyw43::NetDriver<'sta
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     info!("pico2w-embassy WireGuard + smoltcp starting");
+
+    #[cfg(feature = "bench")]
+    bench::run();
 
     static FW: cyw43::Aligned<cyw43::A4, [u8; cyw43_firmware::CYW43_43439A0.len()]> =
         cyw43::Aligned(*cyw43_firmware::CYW43_43439A0);
@@ -338,27 +388,51 @@ async fn main(spawner: Spawner) {
     let mut timer_buf = [0u8; HANDSHAKE_INIT_SIZE];
     let mut echo_scratch = [0u8; 512];
     let mut http_req_buf = [0u8; 256];
+    let mut last_tcp_state = "closed";
 
     loop {
         let now = now_wg();
 
-        // Drain incoming outer UDP datagram.
-        if outer_udp.may_recv()
-            && !wg_dev.has_rx_packet()
-            && let Ok((n, meta)) = outer_udp.recv_from(wg_dev.rx_buf_mut()).await
-        {
+        // Drain every queued outer datagram. Handling one per loop pass lets the
+        // cyw43 RX queue overflow on bursts, which costs a TCP retransmit timeout.
+        for _ in 0..MAX_DATAGRAMS_PER_POLL {
+            if wg_dev.has_rx_packet() || !outer_udp.may_recv() {
+                break;
+            }
+            let Some((n, meta)) = try_recv_from(&outer_udp, wg_dev.rx_buf_mut()) else {
+                break;
+            };
+
             let mut addr_bytes = [0u8; 6];
             let embassy_net::IpAddress::Ipv4(v4) = meta.endpoint.addr;
             addr_bytes[..4].copy_from_slice(&v4.octets());
             addr_bytes[4..6].copy_from_slice(&meta.endpoint.port.to_be_bytes());
 
-            if let Ok(res) = wg_dev.ingest_rx_buf(n, &addr_bytes, now, &mut rng, &mut reply_buf) {
+            if let Ok(hdr) = wg_proto::wire::TransportHeader::parse(&wg_dev.rx_buf_mut()[..n]) {
+                defmt::debug!(
+                    "wg rx idx={} ctr={}",
+                    hdr.receiver_index.get(),
+                    hdr.counter.get()
+                );
+            }
+            let started = EmbassyInstant::now();
+            let res = wg_dev.ingest_rx_buf(n, &addr_bytes, now, &mut rng, &mut reply_buf);
+            defmt::debug!(
+                "outer {}B decapsulated in {} us",
+                n,
+                started.elapsed().as_micros()
+            );
+            if let Ok(res) = res {
                 match res {
                     IngestResult::SendReply { peer_idx, len } => {
                         if peer_idx.is_some() {
                             peer_ep = Some(meta.endpoint);
                         }
-                        let _ = outer_udp.send_to(&reply_buf[..len], meta.endpoint).await;
+                        let _ = timed(
+                            "wg reply tx",
+                            outer_udp.send_to(&reply_buf[..len], meta.endpoint),
+                        )
+                        .await;
                     }
                     IngestResult::PacketReady { .. } | IngestResult::Keepalive { .. } => {
                         peer_ep = Some(meta.endpoint);
@@ -369,52 +443,110 @@ async fn main(spawner: Spawner) {
         }
 
         // Poll inner smoltcp stack (handles ICMP ping, UDP :7777, TCP :80).
+        let poll_started = EmbassyInstant::now();
         iface.poll(to_smoltcp_instant(now), &mut wg_dev, &mut sockets);
+        let poll_us = poll_started.elapsed().as_micros();
+        if poll_us > 10_000 {
+            warn!("smoltcp poll took {} us", poll_us);
+        }
 
         if let Some((_peer_idx, pkt)) = wg_dev.take_tx()
             && let Some(ep) = peer_ep
         {
-            let _ = outer_udp.send_to(pkt, ep).await;
+            if let Ok(hdr) = wg_proto::wire::TransportHeader::parse(pkt) {
+                defmt::debug!(
+                    "wg tx idx={} ctr={} len={}",
+                    hdr.receiver_index.get(),
+                    hdr.counter.get(),
+                    pkt.len()
+                );
+            }
+            let sent = timed("wg tx", outer_udp.send_to(pkt, ep)).await;
+            if sent.is_err() {
+                warn!("wg tx failed");
+            }
         }
 
         // UDP echo server on 10.0.0.2:7777.
         {
             let sock = sockets.get_mut::<smol_udp::Socket>(udp_handle);
             if let Ok((data, meta)) = sock.recv() {
+                let started = EmbassyInstant::now();
                 let len = data.len().min(echo_scratch.len());
                 echo_scratch[..len].copy_from_slice(&data[..len]);
-                info!("UDP echo {} bytes from {}", len, meta.endpoint.port);
-                let _ = sock.send_slice(&echo_scratch[..len], meta.endpoint);
-                control.gpio_set(0, true).await;
+                let queued = sock.send_slice(&echo_scratch[..len], meta.endpoint).is_ok();
+                info!(
+                    "UDP echo {} bytes from {} queued={} in {} us",
+                    len,
+                    meta.endpoint.port,
+                    queued,
+                    started.elapsed().as_micros()
+                );
             }
         }
 
         // Minimal HTTP server on 10.0.0.2:80 for `curl http://10.0.0.2/`.
         {
             let sock = sockets.get_mut::<smol_tcp::Socket>(tcp_handle);
+            let state = tcp_state_name(sock.state());
+            if state != last_tcp_state {
+                last_tcp_state = state;
+                info!("TCP {} at {} us", state, EmbassyInstant::now().as_micros());
+            }
             if sock.can_recv() {
                 if let Ok(n) = sock.recv_slice(&mut http_req_buf)
                     && n > 0
                 {
-                    info!("HTTP request ({} bytes) over WireGuard", n);
+                    let started = EmbassyInstant::now();
                     let resp = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 31\r\nConnection: close\r\n\r\nhello from pico 2 w wireguard!\n";
-                    let _ = sock.send_slice(resp);
+                    let queued = sock.send_slice(resp).is_ok();
                     sock.close();
-                    control.gpio_set(0, true).await;
+                    info!(
+                        "HTTP {}B request, response queued={} in {} us",
+                        n,
+                        queued,
+                        started.elapsed().as_micros()
+                    );
                 }
-            } else if sock.state() == smol_tcp::State::Closed {
+            } else if matches!(
+                sock.state(),
+                smol_tcp::State::Closed | smol_tcp::State::TimeWait
+            ) {
                 let _ = sock.listen(80);
             }
         }
 
-        // Drive WireGuard timers.
-        if let Ok(Some((_peer_idx, len))) =
-            wg_dev.poll_timers(now, now_tai64n(), &mut rng, &mut timer_buf)
+        // A packet was dropped for lack of a session: start a handshake now rather
+        // than waiting for the timers to notice.
+        if let Some(peer_idx) = wg_dev.take_handshake_needed()
             && let Some(ep) = peer_ep
+            && let Ok(len) = wg_dev.tunnel_mut().initiate_handshake(
+                peer_idx,
+                now,
+                now_tai64n(),
+                &mut rng,
+                &mut timer_buf,
+            )
         {
             let _ = outer_udp.send_to(&timer_buf[..len], ep).await;
         }
 
-        Timer::after(EmbassyDuration::from_millis(5)).await;
+        // Drive WireGuard timers. A rekey initiation costs ~30 ms of X25519, so it is
+        // worth flagging if it ever lands in a latency-sensitive iteration.
+        let timer_started = EmbassyInstant::now();
+        let timer_event = wg_dev.poll_timers(now, now_tai64n(), &mut rng, &mut timer_buf);
+        let timer_us = timer_started.elapsed().as_micros();
+        if timer_us > 10_000 {
+            warn!("wg timer action took {} us", timer_us);
+        }
+        if let Ok(Some((_peer_idx, len))) = timer_event
+            && let Some(ep) = peer_ep
+        {
+            let _ = timed("wg timer tx", outer_udp.send_to(&timer_buf[..len], ep)).await;
+        }
+
+        // Bound the idle wait so smoltcp retransmit/ACK timers and WireGuard timers
+        // still run with no traffic; incoming datagrams are picked up next tick.
+        Timer::after(EmbassyDuration::from_millis(1)).await;
     }
 }

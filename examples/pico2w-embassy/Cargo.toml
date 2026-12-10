@@ -5,10 +5,14 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+# Runs the crypto benchmarks at boot before joining Wi-Fi.
+bench = []
+
 [dependencies]
 wg-proto = { path = "../../crates/wg-proto", default-features = false, features = ["software-crypto"] }
 wg-smoltcp = { path = "../../crates/wg-smoltcp", default-features = false, features = ["software-crypto", "proto-ipv4"] }
-smoltcp = { version = "0.13", default-features = false, features = ["medium-ip", "proto-ipv4", "socket-udp", "socket-tcp"] }
+smoltcp = { version = "0.13", default-features = false, features = ["medium-ip", "proto-ipv4", "socket-udp", "socket-tcp", "auto-icmp-echo-reply"] }
 
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "defmt"] }
 embassy-time = { version = "0.5", features = ["defmt", "defmt-timestamp-uptime"] }
