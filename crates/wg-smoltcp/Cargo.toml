@@ -3,9 +3,16 @@ name = "wg-smoltcp"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 # smoltcp requires 1.91, above the workspace MSRV that wg-proto upholds.
 rust-version = "1.91"
 description = "no_std smoltcp Device adapter for wg-proto"
+readme = "README.md"
+keywords = ["wireguard", "vpn", "smoltcp", "no-std", "networking"]
+categories = ["no-std", "embedded", "network-programming"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = ["software-crypto", "proto-ipv4"]
