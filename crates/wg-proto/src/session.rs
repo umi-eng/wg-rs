@@ -338,6 +338,33 @@ mod tests {
     }
 
     #[test]
+    fn unauthenticated_packets_do_not_advance_the_replay_window() {
+        let mut crypto = SoftwareCrypto;
+        let now = Instant::from_secs(1);
+        let (mut sender, mut receiver) = session_pair(now);
+
+        // A forged packet with a high counter passes the window check (it is in
+        // the future) but fails authentication, so the window must not move.
+        let mut forged = [0u8; TRANSPORT_OVERHEAD];
+        forged[0] = MSG_TRANSPORT_DATA;
+        forged[8..16].copy_from_slice(&1_000_000u64.to_le_bytes());
+        assert_eq!(
+            receiver.decrypt_in_place(&mut crypto, &mut forged, now),
+            Err(SessionError::Crypto(CryptoError::DecryptionFailed))
+        );
+
+        // The legitimate first packet is still accepted afterwards.
+        let mut buf = [0u8; 64];
+        let len = sender
+            .encrypt_in_place(&mut crypto, &mut buf, 4, now)
+            .unwrap();
+        assert_eq!(
+            receiver.decrypt_in_place(&mut crypto, &mut buf[..len], now),
+            Ok(16)
+        );
+    }
+
+    #[test]
     fn expiry_boundary_is_reject_after_time() {
         let now = Instant::from_secs(1);
         let (session, _) = session_pair(now);

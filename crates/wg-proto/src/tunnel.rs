@@ -1,7 +1,7 @@
 //! Top-level WireGuard tunnel managing peers, handshakes, and zero-copy packet dispatch.
 
 use crate::{
-    cookie::{CookieGenerator, derive_mac1_key},
+    cookie::{CookieGenerator, derive_mac1_key, verify_mac1},
     crypto::{Crypto, CryptoError, PublicKey, Random, SecretKey},
     noise::{
         HandshakeError, begin_consume_initiation, consume_response, create_initiation,
@@ -334,13 +334,19 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         reply_buf: &mut [u8],
     ) -> Result<DecapResult, TunnelError> {
         let msg = HandshakeInitiation::from_bytes(buf)?;
-        let mut parsed = begin_consume_initiation(
+
+        // MAC1 is derived from public information, so it only proves the packet
+        // targets this tunnel. Verify it first, then MAC2 (when under load) before
+        // `begin_consume_initiation` spends a Curve25519 DH on the packet. This is
+        // the ordering the protocol requires for cookie-based DoS mitigation.
+        if !verify_mac1(
             &mut self.crypto,
-            &self.local_private,
-            &self.local_public,
             &self.local_mac1_key,
-            msg,
-        )?;
+            msg.mac1_input(),
+            &msg.mac1,
+        ) {
+            return Err(TunnelError::Handshake(HandshakeError::InvalidMac1));
+        }
 
         if self.under_load
             && !self.cookie_gen.verify_mac2(
@@ -367,6 +373,14 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
                 len: COOKIE_REPLY_SIZE,
             });
         }
+
+        let mut parsed = begin_consume_initiation(
+            &mut self.crypto,
+            &self.local_private,
+            &self.local_public,
+            &self.local_mac1_key,
+            msg,
+        )?;
 
         let peer_idx = self
             .peers
@@ -426,9 +440,12 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         let receiver_index = msg.receiver_index.get();
 
         // Validate MAC1 before inspecting peer index or checking MAC2.
-        let expected_mac1 =
-            crate::cookie::compute_mac1(&mut self.crypto, &self.local_mac1_key, msg.mac1_input());
-        if !crate::crypto::ct_eq(&expected_mac1, &msg.mac1) {
+        if !verify_mac1(
+            &mut self.crypto,
+            &self.local_mac1_key,
+            msg.mac1_input(),
+            &msg.mac1,
+        ) {
             return Err(TunnelError::Handshake(HandshakeError::InvalidMac1));
         }
 
@@ -1626,6 +1643,322 @@ mod tests {
             }
         );
         assert!(tun_a.peers()[0].has_active_session(now));
+    }
+
+    /// Software backend wrapper that counts X25519 operations.
+    #[derive(Default)]
+    struct CountingCrypto {
+        inner: SoftwareCrypto,
+        dh_calls: usize,
+    }
+
+    impl Crypto for CountingCrypto {
+        fn dh(&mut self, private: &[u8; 32], public: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
+            self.dh_calls += 1;
+            self.inner.dh(private, public)
+        }
+
+        fn public_key(&mut self, private: &[u8; 32]) -> [u8; 32] {
+            self.inner.public_key(private)
+        }
+
+        fn blake2s_256(&mut self, inputs: &[&[u8]]) -> [u8; 32] {
+            self.inner.blake2s_256(inputs)
+        }
+
+        fn blake2s_mac_128(&mut self, key: &[u8], inputs: &[&[u8]]) -> [u8; 16] {
+            self.inner.blake2s_mac_128(key, inputs)
+        }
+
+        fn aead_encrypt_in_place(
+            &mut self,
+            key: &[u8; 32],
+            nonce: &[u8; 12],
+            aad: &[u8],
+            buffer: &mut [u8],
+        ) -> [u8; 16] {
+            self.inner.aead_encrypt_in_place(key, nonce, aad, buffer)
+        }
+
+        fn aead_decrypt_in_place(
+            &mut self,
+            key: &[u8; 32],
+            nonce: &[u8; 12],
+            aad: &[u8],
+            buffer: &mut [u8],
+            tag: &[u8; 16],
+        ) -> Result<(), CryptoError> {
+            self.inner
+                .aead_decrypt_in_place(key, nonce, aad, buffer, tag)
+        }
+
+        fn xaead_encrypt_in_place(
+            &mut self,
+            key: &[u8; 32],
+            nonce: &[u8; 24],
+            aad: &[u8],
+            buffer: &mut [u8],
+        ) -> [u8; 16] {
+            self.inner.xaead_encrypt_in_place(key, nonce, aad, buffer)
+        }
+
+        fn xaead_decrypt_in_place(
+            &mut self,
+            key: &[u8; 32],
+            nonce: &[u8; 24],
+            aad: &[u8],
+            buffer: &mut [u8],
+            tag: &[u8; 16],
+        ) -> Result<(), CryptoError> {
+            self.inner
+                .xaead_decrypt_in_place(key, nonce, aad, buffer, tag)
+        }
+    }
+
+    #[test]
+    fn under_load_verifies_mac2_before_the_expensive_dh() {
+        let mut crypto_a = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let pub_a = PublicKey(crypto_a.public_key(&PRIVATE_A));
+        let pub_b = PublicKey(crypto_a.public_key(&PRIVATE_B));
+
+        let mut allowed_a = all_ips();
+        let mut peers_a = [Peer::new(
+            &mut crypto_a,
+            &priv_a,
+            PeerConfig {
+                public_key: pub_b,
+                preshared_key: None,
+                allowed_ips: ManagedSlice::Borrowed(&mut allowed_a),
+                persistent_keepalive: None,
+            },
+        )
+        .unwrap()];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+
+        let mut crypto_b = CountingCrypto::default();
+        let mut allowed_b = all_ips();
+        let mut peers_b = [Peer::new(
+            &mut crypto_b,
+            &priv_b,
+            PeerConfig {
+                public_key: pub_a,
+                preshared_key: None,
+                allowed_ips: ManagedSlice::Borrowed(&mut allowed_b),
+                persistent_keepalive: None,
+            },
+        )
+        .unwrap()];
+        let mut tun_b: Tunnel<'_, CountingCrypto, 4> =
+            Tunnel::new(crypto_b, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        tun_b.set_under_load(true);
+        tun_b.crypto_mut().dh_calls = 0;
+
+        let mut rng_a = StepRng(24);
+        let mut rng_b = StepRng(25);
+        let now = t(10);
+
+        // An initiation without a cookie must be answered with a CookieReply
+        // before any Curve25519 operation is attempted.
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, now, tai(1, 0), &mut rng_a, &mut init)
+            .unwrap();
+        let mut cookie_reply = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(&mut init, b"a", now, &mut rng_b, &mut cookie_reply)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: None,
+                len: COOKIE_REPLY_SIZE,
+            }
+        );
+        assert_eq!(
+            tun_b.crypto_mut().dh_calls,
+            0,
+            "DH must be deferred until the cookie authenticates the source"
+        );
+
+        // The initiator stores the cookie and retransmits with MAC2.
+        let mut unused = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_a
+                .decapsulate_in_place(
+                    &mut cookie_reply[..COOKIE_REPLY_SIZE],
+                    b"b",
+                    now,
+                    &mut rng_a,
+                    &mut unused,
+                )
+                .unwrap(),
+            DecapResult::Done
+        );
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, t(11), tai(2, 0), &mut rng_a, &mut init)
+            .unwrap();
+        assert!(init[HANDSHAKE_INIT_SIZE - 16..].iter().any(|&b| b != 0));
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(&mut init, b"a", t(11), &mut rng_b, &mut unused)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: Some(0),
+                len: HANDSHAKE_RESP_SIZE,
+            }
+        );
+        assert!(
+            tun_b.crypto_mut().dh_calls >= 2,
+            "a cookie-authenticated initiation unlocks es and ss DH operations"
+        );
+    }
+
+    #[test]
+    fn concurrent_handshakes_keep_both_sessions_alive() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let mut allowed_a = all_ips();
+        let mut allowed_b = all_ips();
+        let mut peers_a = [make_peer(
+            &mut crypto,
+            &priv_a,
+            &PRIVATE_B,
+            &mut allowed_a,
+            None,
+        )];
+        let mut peers_b = [make_peer(
+            &mut crypto,
+            &priv_b,
+            &PRIVATE_A,
+            &mut allowed_b,
+            None,
+        )];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut rng_a = StepRng(26);
+        let mut rng_b = StepRng(27);
+        let now = t(10);
+
+        // Both peers initiate before either response is consumed.
+        let mut init_a = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a
+            .initiate_handshake(0, now, tai(1, 0), &mut rng_a, &mut init_a)
+            .unwrap();
+        let mut init_b = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_b
+            .initiate_handshake(0, now, tai(2, 0), &mut rng_b, &mut init_b)
+            .unwrap();
+
+        // Each answers the other's initiation, installing a responder session in `next`.
+        let mut resp_b = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(&mut init_a, b"a", now, &mut rng_b, &mut resp_b)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: Some(0),
+                len: HANDSHAKE_RESP_SIZE,
+            }
+        );
+        let mut resp_a = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_a
+                .decapsulate_in_place(&mut init_b, b"b", now, &mut rng_a, &mut resp_a)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: Some(0),
+                len: HANDSHAKE_RESP_SIZE,
+            }
+        );
+
+        // Each consumes the other's response and emits a confirmation keepalive.
+        let mut confirm_a = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_a
+                .decapsulate_in_place(&mut resp_b, b"b", now, &mut rng_a, &mut confirm_a)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: Some(0),
+                len: TRANSPORT_OVERHEAD,
+            }
+        );
+        let mut confirm_b = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(&mut resp_a, b"a", now, &mut rng_b, &mut confirm_b)
+                .unwrap(),
+            DecapResult::SendReply {
+                peer_idx: Some(0),
+                len: TRANSPORT_OVERHEAD,
+            }
+        );
+
+        // The unconfirmed responder session must survive as `previous`.
+        assert!(tun_a.peers()[0].previous.is_some());
+        assert!(tun_b.peers()[0].previous.is_some());
+
+        let mut unused = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_b
+                .decapsulate_in_place(
+                    &mut confirm_a[..TRANSPORT_OVERHEAD],
+                    b"a",
+                    now,
+                    &mut rng_b,
+                    &mut unused,
+                )
+                .unwrap(),
+            DecapResult::Keepalive { peer_idx: 0 }
+        );
+        assert_eq!(
+            tun_a
+                .decapsulate_in_place(
+                    &mut confirm_b[..TRANSPORT_OVERHEAD],
+                    b"b",
+                    now,
+                    &mut rng_a,
+                    &mut unused,
+                )
+                .unwrap(),
+            DecapResult::Keepalive { peer_idx: 0 }
+        );
+
+        // Traffic flows in both directions on the two surviving sessions.
+        let mut ip_buf = [0u8; 64];
+        let ip_len = write_ipv4(&mut ip_buf, [10, 0, 0, 1], [10, 0, 0, 2], b"a->b");
+        let mut wire = [0u8; 128];
+        let EncapResult::SendPacket { len, .. } = tun_a
+            .encapsulate(&ip_buf[..ip_len], &mut wire, t(11))
+            .unwrap()
+        else {
+            panic!("expected A to have a usable session");
+        };
+        assert!(matches!(
+            tun_b
+                .decapsulate_in_place(&mut wire[..len], b"a", t(11), &mut rng_b, &mut unused)
+                .unwrap(),
+            DecapResult::InnerPacket { .. }
+        ));
+
+        let ip_len = write_ipv4(&mut ip_buf, [10, 0, 0, 2], [10, 0, 0, 1], b"b->a");
+        let EncapResult::SendPacket { len, .. } = tun_b
+            .encapsulate(&ip_buf[..ip_len], &mut wire, t(11))
+            .unwrap()
+        else {
+            panic!("expected B to have a usable session");
+        };
+        assert!(matches!(
+            tun_a
+                .decapsulate_in_place(&mut wire[..len], b"b", t(11), &mut rng_a, &mut unused)
+                .unwrap(),
+            DecapResult::InnerPacket { .. }
+        ));
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! Noise_IKpsk2 handshake protocol for WireGuard.
 
 use crate::{
-    cookie::{CookieState, compute_mac1, compute_mac2},
-    crypto::{Crypto, CryptoError, PublicKey, Random, SecretKey, ct_eq, kdf1, kdf2, kdf3},
+    cookie::{CookieState, compute_mac1, compute_mac2, verify_mac1},
+    crypto::{Crypto, CryptoError, PublicKey, Random, SecretKey, kdf1, kdf2, kdf3},
     time::{Instant, Tai64n},
     wire::{
         HandshakeInitiation, HandshakeResponse, MSG_HANDSHAKE_INITIATION, MSG_HANDSHAKE_RESPONSE,
@@ -176,8 +176,7 @@ pub fn begin_consume_initiation<C: Crypto>(
     local_mac1_key: &[u8; 32],
     msg: &HandshakeInitiation,
 ) -> Result<ParsedInitiation, HandshakeError> {
-    let expected_mac1 = compute_mac1(crypto, local_mac1_key, msg.mac1_input());
-    if !ct_eq(&expected_mac1, &msg.mac1) {
+    if !verify_mac1(crypto, local_mac1_key, msg.mac1_input(), &msg.mac1) {
         return Err(HandshakeError::InvalidMac1);
     }
 
@@ -320,8 +319,7 @@ pub fn consume_response<C: Crypto>(
     pending: &PendingInitiation,
     msg: &HandshakeResponse,
 ) -> Result<TransportKeys, HandshakeError> {
-    let expected_mac1 = compute_mac1(crypto, local_mac1_key, msg.mac1_input());
-    if !ct_eq(&expected_mac1, &msg.mac1) {
+    if !verify_mac1(crypto, local_mac1_key, msg.mac1_input(), &msg.mac1) {
         return Err(HandshakeError::InvalidMac1);
     }
     if msg.receiver_index.get() != pending.local_index {
