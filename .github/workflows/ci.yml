@@ -23,8 +23,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # `imports_granularity` in rustfmt.toml is nightly-only; on stable rustfmt
+      # skips it with a warning, so the check is pinned to a nightly. Bump the
+      # date below together with a reformat when adopting a newer nightly.
+      - name: Install nightly rustfmt
+        run: >-
+          rustup toolchain install nightly-2026-11-02
+          --profile minimal --component rustfmt --no-self-update
+
       - name: Check formatting
-        run: cargo fmt --all --check
+        run: cargo +nightly-2026-11-02 fmt --all --check
 
   clippy:
     name: clippy (${{ matrix.rust }})
