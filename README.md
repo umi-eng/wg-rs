@@ -1,4 +1,4 @@
-# wireguard-rs
+# wg-rs
 
 `no_std`, zero-copy WireGuard wire protocol implementation in Rust for embedded devices, designed for integration with `smoltcp` and `xarxa`.
 
