@@ -13,7 +13,7 @@ exclude = [
 [workspace.package]
 edition = "2024"
 license = "MIT OR Apache-2.0"
-rust-version = "1.85"
+rust-version = "1.88"
 
 [workspace.dependencies]
 wg-proto = { path = "crates/wg-proto", default-features = false }

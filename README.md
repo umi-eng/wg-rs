@@ -33,6 +33,10 @@ CI (`.github/workflows/ci.yml`) enforces formatting and runs clippy on both stab
 workspace MSRV (`rust-version` in `Cargo.toml`), including the `no_std`
 `--no-default-features` configuration.
 
+`cargo audit` (`.github/workflows/audit.yml`) runs on every push and pull request, auditing the
+workspace lockfile and the embedded example's lockfile. It also runs weekly on a schedule, so a
+dependency that already ships in a release is flagged when a new advisory is published against it.
+
 ## License
 
 Licensed under either of

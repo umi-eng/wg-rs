@@ -1,0 +1,50 @@
+name: Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The advisory database is updated independently of this repository, so a
+  # weekly run is the only way to notice that an unchanged dependency has
+  # become vulnerable. Kept out of ci.yml so the cron does not re-run
+  # rustfmt/clippy on code that has not changed.
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same ref supersedes runs still in flight.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  cargo-audit:
+    name: cargo-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      # Fails on vulnerabilities; unmaintained/unsound/yanked crates are
+      # reported as warnings. Add `--deny warnings` to make those fail too.
+      #
+      # RUSTSEC-2026-0620 (curve25519-dalek, AVX-512 scalar multiplication) is
+      # ignored: it only reaches us through `wg-interop`'s dev-dependency on
+      # boringtun 0.7 -> x25519-dalek 2.x, and is fixed only in
+      # curve25519-dalek 5.1.0, which x25519-dalek 2.x cannot use. Drop the
+      # ignore once boringtun moves to x25519-dalek 3.x.
+      - name: Audit workspace lockfile
+        run: cargo audit --ignore RUSTSEC-2026-0620
+
+      # The embedded example sits outside the workspace and keeps its own
+      # lockfile, so the audit above does not cover it.
+      - name: Audit pico2w example lockfile
+        run: cargo audit --file examples/pico2w-embassy/Cargo.lock
