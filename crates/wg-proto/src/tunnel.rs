@@ -456,8 +456,9 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             &peer.static_dh.0,
             &peer.last_timestamp,
         )?;
-        peer.last_timestamp = ts;
 
+        // Commit the timestamp only after the response is built, so a short
+        // reply buffer or a failed response cannot consume the initiation.
         let resp_msg = HandshakeResponse::from_bytes_mut(reply_buf)?;
         let keys = create_response(
             &mut self.crypto,
@@ -470,6 +471,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             now,
             resp_msg,
         )?;
+        peer.last_timestamp = ts;
 
         let session = Session::new(
             local_index,
@@ -718,6 +720,23 @@ mod tests {
     impl Random for FailingRng {
         fn try_fill_bytes(&mut self, _dest: &mut [u8]) -> Result<(), RandomError> {
             Err(RandomError)
+        }
+    }
+
+    /// Returns a usable sender index, then fails on the response's ephemeral key.
+    struct FailAfterIndexRng {
+        calls: usize,
+    }
+
+    impl Random for FailAfterIndexRng {
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RandomError> {
+            self.calls += 1;
+            if self.calls == 1 {
+                dest.fill(1);
+                Ok(())
+            } else {
+                Err(RandomError)
+            }
         }
     }
 
@@ -1392,6 +1411,48 @@ mod tests {
         assert_eq!(
             tun_b.decapsulate_in_place(&mut init, b"a", t(12), &mut rng_b, &mut reply),
             Err(TunnelError::Handshake(HandshakeError::ReplayTimestamp))
+        );
+    }
+
+    #[test]
+    fn failed_response_does_not_consume_initiation_timestamp() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let mut allowed_a = all_ips();
+        let mut allowed_b = all_ips();
+        let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut rng_a = StepRng(40);
+        let mut rng_b = StepRng(41);
+        let now = t(10);
+
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        tun_a.initiate_handshake(0, now, tai(1, 0), &mut rng_a, &mut init).unwrap();
+
+        // A short reply buffer fails before the timestamp is committed.
+        let mut tiny_reply = [0u8; HANDSHAKE_RESP_SIZE - 1];
+        assert_eq!(
+            tun_b.decapsulate_in_place(&mut init, b"a", now, &mut rng_b, &mut tiny_reply),
+            Err(TunnelError::Wire(WireError::TooShort))
+        );
+
+        // A response that cannot be built also leaves the timestamp untouched.
+        let mut reply = [0u8; HANDSHAKE_RESP_SIZE];
+        let mut fail_after_index = FailAfterIndexRng { calls: 0 };
+        assert_eq!(
+            tun_b.decapsulate_in_place(&mut init, b"a", now, &mut fail_after_index, &mut reply),
+            Err(TunnelError::Handshake(HandshakeError::Random(RandomError)))
+        );
+
+        // The same initiation is still accepted once the response can be built.
+        assert_eq!(
+            tun_b.decapsulate_in_place(&mut init, b"a", now, &mut rng_b, &mut reply).unwrap(),
+            DecapResult::SendReply { peer_idx: Some(0), len: HANDSHAKE_RESP_SIZE }
         );
     }
 
