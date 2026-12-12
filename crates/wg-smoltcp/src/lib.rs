@@ -79,7 +79,7 @@ impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
     WgDevice<'a, C, MTU, BUF_SIZE, REPLAY_WORDS>
 {
     pub fn new(tunnel: Tunnel<'a, C, REPLAY_WORDS>) -> Self {
-        assert!(BUF_SIZE >= wire_buf_size(MTU), "BUF_SIZE must be >= wire_buf_size(MTU)");
+        const { assert!(BUF_SIZE >= wire_buf_size(MTU), "BUF_SIZE must be >= wire_buf_size(MTU)") };
         Self {
             tunnel,
             rx_buf: [0u8; BUF_SIZE],
@@ -233,8 +233,12 @@ impl<C: Crypto, const BUF_SIZE: usize, const REPLAY_WORDS: usize> TxToken
         F: FnOnce(&mut [u8]) -> R,
     {
         let start = TRANSPORT_HEADER_SIZE;
-        let end = start + len;
-        let res = f(&mut self.tx_buf[start..end]);
+        let end = start.saturating_add(len);
+        let Some(dst) = self.tx_buf.get_mut(start..end) else {
+            // `len` exceeds the staging buffer; drop the packet instead of panicking.
+            return f(&mut []);
+        };
+        let res = f(dst);
 
         match self.tunnel.encapsulate_in_place(self.tx_buf, len, self.now) {
             Ok(EncapResult::SendPacket { peer_idx, len: wire_len, .. }) => {
@@ -299,5 +303,43 @@ impl<'t, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
         caps.medium = Medium::Ip;
         caps.max_transmission_unit = MTU;
         caps
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wg_proto::ManagedSlice;
+    use wg_proto::Peer;
+    use wg_proto::SecretKey;
+    use wg_proto::SoftwareCrypto;
+
+    fn device<'a>(peers: &'a mut [Peer<'a, 4>]) -> WgDevice<'a, SoftwareCrypto, 1420, 1488, 4> {
+        let tunnel =
+            Tunnel::new(SoftwareCrypto, SecretKey::from([1u8; 32]), ManagedSlice::Borrowed(peers));
+        WgDevice::new(tunnel)
+    }
+
+    #[test]
+    fn tx_token_rejects_lengths_beyond_the_staging_buffer() {
+        let mut peers: [Peer<'_, 4>; 0] = [];
+        let mut dev = device(&mut peers);
+        let token = dev.transmit(SmolInstant::from_millis(0)).unwrap();
+
+        // 1488 + 16 would index past the buffer; the closure sees an empty slice.
+        assert_eq!(token.consume(1488, |buf| buf.len()), 0);
+    }
+
+    #[test]
+    fn tx_token_exposes_the_requested_length() {
+        let mut peers: [Peer<'_, 4>; 0] = [];
+        let mut dev = device(&mut peers);
+        let token = dev.transmit(SmolInstant::from_millis(0)).unwrap();
+
+        let seen = token.consume(100, |buf| {
+            buf.fill(0);
+            buf.len()
+        });
+        assert_eq!(seen, 100);
     }
 }

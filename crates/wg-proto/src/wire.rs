@@ -246,15 +246,19 @@ pub fn classify(buf: &[u8]) -> Result<PacketKind, WireError> {
 }
 
 /// Rounds a plaintext length up to a multiple of 16 bytes (0 stays 0 for keepalives).
+///
+/// Saturates at `usize::MAX` instead of overflowing.
 #[inline]
 pub const fn padded_len(len: usize) -> usize {
-    if len == 0 { 0 } else { (len + (PADDING_MULTIPLE - 1)) & !(PADDING_MULTIPLE - 1) }
+    if len == 0 { 0 } else { len.saturating_add(PADDING_MULTIPLE - 1) & !(PADDING_MULTIPLE - 1) }
 }
 
 /// Wire size of a transport data packet carrying `plaintext_len` bytes.
+///
+/// Saturates at `usize::MAX` instead of overflowing.
 #[inline]
 pub const fn transport_packet_len(plaintext_len: usize) -> usize {
-    TRANSPORT_OVERHEAD + padded_len(plaintext_len)
+    TRANSPORT_OVERHEAD.saturating_add(padded_len(plaintext_len))
 }
 
 #[cfg(test)]
@@ -462,5 +466,12 @@ mod tests {
         assert_eq!(transport_packet_len(0), TRANSPORT_OVERHEAD);
         assert_eq!(transport_packet_len(1), TRANSPORT_OVERHEAD + 16);
         assert_eq!(transport_packet_len(17), TRANSPORT_OVERHEAD + 32);
+    }
+
+    #[test]
+    fn padding_saturates_instead_of_overflowing() {
+        assert_eq!(padded_len(usize::MAX), usize::MAX - (PADDING_MULTIPLE - 1));
+        assert_eq!(transport_packet_len(usize::MAX), usize::MAX);
+        assert_eq!(transport_packet_len(usize::MAX - 1), usize::MAX);
     }
 }

@@ -16,9 +16,10 @@ impl Duration {
         Self(ms)
     }
 
+    /// Converts seconds to milliseconds, saturating at `u64::MAX`.
     #[inline]
     pub const fn from_secs(secs: u64) -> Self {
-        Self(secs * 1_000)
+        Self(secs.saturating_mul(1_000))
     }
 
     #[inline]
@@ -58,9 +59,10 @@ impl Instant {
         Self(ms)
     }
 
+    /// Converts seconds to milliseconds, saturating at `u64::MAX`.
     #[inline]
     pub const fn from_secs(secs: u64) -> Self {
-        Self(secs * 1_000)
+        Self(secs.saturating_mul(1_000))
     }
 
     #[inline]
@@ -121,6 +123,13 @@ mod tests {
         assert_eq!(Duration::from_millis(999).as_secs(), 0);
         assert_eq!(Duration::from_secs(3).as_millis(), 3_000);
         assert!(Duration::from_secs(1) > Duration::from_millis(999));
+    }
+
+    #[test]
+    fn from_secs_saturates_instead_of_overflowing() {
+        assert_eq!(Duration::from_secs(u64::MAX).as_millis(), u64::MAX);
+        assert_eq!(Instant::from_secs(u64::MAX).as_millis(), u64::MAX);
+        assert_eq!(Duration::from_secs(u64::MAX / 1_000).as_millis(), (u64::MAX / 1_000) * 1_000);
     }
 
     #[test]

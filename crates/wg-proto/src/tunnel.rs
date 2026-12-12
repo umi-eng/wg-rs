@@ -1,5 +1,6 @@
 //! Top-level WireGuard tunnel managing peers, handshakes, and zero-copy packet dispatch.
 
+use crate::cookie::CookieError;
 use crate::cookie::CookieGenerator;
 use crate::cookie::derive_mac1_key;
 use crate::cookie::verify_mac1;
@@ -94,6 +95,15 @@ impl From<CryptoError> for TunnelError {
 impl From<RandomError> for TunnelError {
     fn from(e: RandomError) -> Self {
         Self::Random(e)
+    }
+}
+
+impl From<CookieError> for TunnelError {
+    fn from(e: CookieError) -> Self {
+        match e {
+            CookieError::Random(e) => Self::Random(e),
+            CookieError::Crypto(e) => Self::Crypto(e),
+        }
     }
 }
 
@@ -289,10 +299,11 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         ip_len: usize,
         now: Instant,
     ) -> Result<EncapResult, TunnelError> {
-        if buf.len() < TRANSPORT_HEADER_SIZE + ip_len {
+        let end = TRANSPORT_HEADER_SIZE.checked_add(ip_len).ok_or(TunnelError::BufferTooSmall)?;
+        if buf.len() < end {
             return Err(TunnelError::BufferTooSmall);
         }
-        let info = parse_inner_ip(&buf[TRANSPORT_HEADER_SIZE..TRANSPORT_HEADER_SIZE + ip_len])?;
+        let info = parse_inner_ip(&buf[TRANSPORT_HEADER_SIZE..end])?;
         let peer_idx = self.route_peer(info.dst).ok_or(TunnelError::NoRoute)?;
         self.encapsulate_for_peer_in_place(peer_idx, buf, ip_len, now)
     }
@@ -304,7 +315,9 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         out: &mut [u8],
         now: Instant,
     ) -> Result<EncapResult, TunnelError> {
-        let end = TRANSPORT_HEADER_SIZE + ip_packet.len();
+        let end = TRANSPORT_HEADER_SIZE
+            .checked_add(ip_packet.len())
+            .ok_or(TunnelError::BufferTooSmall)?;
         if out.len() < end {
             return Err(TunnelError::BufferTooSmall);
         }
@@ -532,7 +545,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             msg,
         )?;
 
-        let session = Session::new(
+        let mut session = Session::new(
             receiver_index,
             msg.sender_index.get(),
             keys.send_key,
@@ -540,14 +553,15 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             now,
             true,
         );
-        peer.install_initiator_session(session);
 
         // Send a 32-byte key-confirmation keepalive immediately so the responder promotes `next`.
+        // Validate the buffer before installing the session so a short buffer cannot leave the
+        // peer with an unconfirmed session.
         if reply_buf.len() < TRANSPORT_OVERHEAD {
             return Err(TunnelError::BufferTooSmall);
         }
-        let session = peer.current.as_mut().expect("just installed");
         let len = session.encrypt_in_place(&mut self.crypto, reply_buf, 0, now)?;
+        peer.install_initiator_session(session);
         peer.timers.on_data_sent(now, true);
 
         Ok(DecapResult::SendReply { peer_idx: Some(peer_idx), len })
@@ -1057,6 +1071,11 @@ mod tests {
             tun.encapsulate_in_place(&mut too_small_for_header, 5, now),
             Err(TunnelError::BufferTooSmall)
         );
+        // A length that overflows the header offset is rejected, not wrapped.
+        assert_eq!(
+            tun.encapsulate_in_place(&mut ip_buf, usize::MAX, now),
+            Err(TunnelError::BufferTooSmall)
+        );
 
         // Unroutable destination.
         let mut wire = [0u8; 128];
@@ -1350,11 +1369,15 @@ mod tests {
         );
 
         // A response that authenticates but leaves no room for the confirmation
-        // keepalive is refused after the session is installed.
+        // keepalive is refused before the session is installed.
         let mut tiny_reply = [0u8; TRANSPORT_OVERHEAD - 1];
         assert_eq!(
             tun_a.decapsulate_in_place(&mut resp, b"b", now, &mut rng_a, &mut tiny_reply),
             Err(TunnelError::BufferTooSmall)
+        );
+        assert!(
+            !tun_a.peers()[0].has_active_session(now),
+            "a short reply buffer must not install a session"
         );
 
         // A replayed initiation timestamp is rejected.
@@ -1509,7 +1532,11 @@ mod tests {
             self.inner.blake2s_256(inputs)
         }
 
-        fn blake2s_mac_128(&mut self, key: &[u8], inputs: &[&[u8]]) -> [u8; 16] {
+        fn blake2s_mac_128(
+            &mut self,
+            key: &[u8],
+            inputs: &[&[u8]],
+        ) -> Result<[u8; 16], CryptoError> {
             self.inner.blake2s_mac_128(key, inputs)
         }
 
@@ -1519,7 +1546,7 @@ mod tests {
             nonce: &[u8; 12],
             aad: &[u8],
             buffer: &mut [u8],
-        ) -> [u8; 16] {
+        ) -> Result<[u8; 16], CryptoError> {
             self.inner.aead_encrypt_in_place(key, nonce, aad, buffer)
         }
 
@@ -1540,7 +1567,7 @@ mod tests {
             nonce: &[u8; 24],
             aad: &[u8],
             buffer: &mut [u8],
-        ) -> [u8; 16] {
+        ) -> Result<[u8; 16], CryptoError> {
             self.inner.xaead_encrypt_in_place(key, nonce, aad, buffer)
         }
 

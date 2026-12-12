@@ -7,7 +7,8 @@ const BITS_PER_WORD: u64 = 64;
 /// Sliding-window anti-replay bitmap.
 ///
 /// Defaults to 32 words (2048 bits, 256 bytes), matching wireguard-go.
-/// Smaller embedded targets may reduce `WORDS` (must be a power of two >= 1).
+/// Smaller embedded targets may reduce `WORDS` (must be a power of two >= 1);
+/// any other value is a compile-time error.
 #[derive(Debug, Clone)]
 pub struct ReplayFilter<const WORDS: usize = 32> {
     last: u64,
@@ -22,9 +23,10 @@ impl<const WORDS: usize> Default for ReplayFilter<WORDS> {
 
 impl<const WORDS: usize> ReplayFilter<WORDS> {
     const WINDOW_BITS: u64 = (WORDS as u64 - 1) * BITS_PER_WORD;
+    const VALID: () = assert!(WORDS > 0 && WORDS.is_power_of_two());
 
     pub const fn new() -> Self {
-        assert!(WORDS > 0 && WORDS.is_power_of_two());
+        let () = Self::VALID;
         Self { last: 0, bitmap: [0; WORDS] }
     }
 
