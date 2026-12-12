@@ -19,7 +19,7 @@ let private = SecretKey::from_bytes([0u8; 32]);
 let peers: ManagedSlice<'_, Peer<'_>> = ManagedSlice::Borrowed(&mut []);
 let tunnel = Tunnel::new(SoftwareCrypto, private, peers);
 
-// Defaults: MTU 1420, 1488-byte staging buffers, 32 replay windows.
+// Defaults: MTU 1420, 1488-byte staging buffers, 128-word (8192-bit) replay windows.
 let mut device: WgDevice<'_, SoftwareCrypto> = WgDevice::new(tunnel);
 ```
 

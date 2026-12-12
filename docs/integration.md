@@ -59,6 +59,6 @@ Because `smoltcp::iface::Interface` is single-interface, a WireGuard tunnel requ
 ## Hardware Crypto & Embedded Considerations
 
 - Pass a custom `Crypto` implementation to `Tunnel::new` (with `default-features = false` on `wg-proto`) to offload ChaCha20-Poly1305, BLAKE2s, or X25519 to MCU peripherals. All `Crypto` methods take `&mut self` to match owned HAL peripheral drivers.
-- `ReplayFilter<WORDS>` defaults to 32 words (256 B / 2048-bit window). Tight-RAM targets can reduce `WORDS` (e.g. `Tunnel<C, 4>` = 32 B per session).
+- `ReplayFilter<WORDS>` defaults to 128 words (1 KiB / 8192-bit ring, 8128-bit window), matching wireguard-go. Tight-RAM targets can reduce `WORDS` (e.g. `Tunnel<C, 4>` = 32 B per session).
 - `Tunnel` and `Peer` accept `ManagedSlice::Borrowed` so peer tables and `AllowedIp` lists live in static arrays without an allocator.
 - Devices without an RTC should persist a boot counter in flash/NVRAM and combine it with monotonic `Instant` when generating `Tai64n` timestamps so handshakes are not rejected as replays across reboots.

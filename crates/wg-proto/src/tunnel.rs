@@ -137,7 +137,7 @@ pub struct TunnelTimerEvent {
 }
 
 /// WireGuard protocol engine parameterized by a [`Crypto`] backend and backed by `ManagedSlice` peers.
-pub struct Tunnel<'a, C: Crypto, const REPLAY_WORDS: usize = 32> {
+pub struct Tunnel<'a, C: Crypto, const REPLAY_WORDS: usize = 128> {
     local_private: SecretKey,
     local_public: PublicKey,
     local_mac1_key: [u8; 32],
