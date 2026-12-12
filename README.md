@@ -79,7 +79,7 @@ buffer-layout and event-loop details.
   - Zero-copy in-place transport encryption/decryption
   - `managed::ManagedSlice` peer and AllowedIP storage (no allocator required)
   - Pluggable `Crypto` trait (`&mut self` for MCU hardware peripheral drivers) with optional `software-crypto` backend
-- `crates/wg-interop`: Userspace `std` UDP mock runner and interoperability tests against `boringtun`
+- `crates/wg-interop`: Userspace `std` UDP mock runner and interoperability tests against `boringtun` and `wireguard-go`
 - `docs/integration.md`: Integration concept for `xarxa` and `smoltcp`
 - `docs/publishing.md`: Checklist for publishing `wg-proto` and `wg-smoltcp` to crates.io
 
@@ -107,9 +107,29 @@ cargo check -p wg-proto --target thumbv7em-none-eabihf
 cargo check -p wg-proto --target thumbv6m-none-eabi --no-default-features
 ```
 
-CI (`.github/workflows/ci.yml`) enforces formatting and runs clippy on both stable and the
-workspace MSRV (`rust-version` in `Cargo.toml`), including the `no_std`
+CI (`.github/workflows/ci.yml`) enforces formatting, runs the workspace tests, and runs clippy on both
+stable and the workspace MSRV (`rust-version` in `Cargo.toml`), including the `no_std`
 `--no-default-features` configuration.
+
+### Interoperability tests
+
+`crates/wg-interop/tests/interop_boringtun.rs` exercises the protocol against the
+`boringtun` Rust implementation in-process. It runs as part of `cargo test --workspace`.
+
+`crates/wg-interop/tests/interop_wireguard_go.rs` drives the real `wireguard-go`
+device implementation over loopback UDP. It needs a small Go harness, which is
+built separately so the normal Rust test suite does not require a Go toolchain:
+
+```sh
+(cd crates/wg-interop/wireguard-go && go build -o /tmp/wg-go-harness .)
+WG_GO_HARNESS=/tmp/wg-go-harness cargo test -p wg-interop --test interop_wireguard_go
+```
+
+The harness pins `wireguard-go` in `crates/wg-interop/wireguard-go/go.mod`; bump
+that version (and regenerate `go.sum` with `go mod tidy`) to test against a newer
+upstream. CI runs both suites: the `test` job runs the workspace tests (including
+`boringtun`), and the `interop-wireguard-go` job builds the harness and runs the
+`wireguard-go` tests.
 
 `cargo audit` (`.github/workflows/audit.yml`) runs on every push and pull request, auditing the
 workspace lockfile and the embedded example's lockfile. It also runs weekly on a schedule, so a
