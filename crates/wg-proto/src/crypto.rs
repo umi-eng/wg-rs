@@ -181,8 +181,9 @@ pub fn hmac_blake2s<C: Crypto, const N: usize>(
     if key.len() <= BLOCK_SIZE {
         key_block[..key.len()].copy_from_slice(key);
     } else {
-        let hashed = crypto.blake2s_256(&[key]);
+        let mut hashed = crypto.blake2s_256(&[key]);
         key_block[..32].copy_from_slice(&hashed);
+        hashed.zeroize();
     }
 
     let mut ipad = [0x36u8; BLOCK_SIZE];
@@ -196,12 +197,13 @@ pub fn hmac_blake2s<C: Crypto, const N: usize>(
     let mut inner_slices: [&[u8]; 4] = [&[]; 4];
     inner_slices[0] = &ipad;
     inner_slices[1..N + 1].copy_from_slice(&inputs);
-    let inner_hash = crypto.blake2s_256(&inner_slices[..N + 1]);
+    let mut inner_hash = crypto.blake2s_256(&inner_slices[..N + 1]);
     let out = crypto.blake2s_256(&[&opad, &inner_hash]);
 
     key_block.zeroize();
     ipad.zeroize();
     opad.zeroize();
+    inner_hash.zeroize();
     out
 }
 

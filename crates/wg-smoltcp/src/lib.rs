@@ -22,6 +22,7 @@ use wg_proto::TimerAction;
 use wg_proto::Tunnel;
 use wg_proto::TunnelError;
 use wg_proto::padded_len;
+use zeroize::Zeroize;
 
 /// Default WireGuard inner MTU (1500 - 20 IPv4 - 8 UDP - 32 WG = 1440; 1420 leaves IPv6 margin).
 pub const DEFAULT_MTU: usize = 1420;
@@ -73,6 +74,15 @@ pub struct WgDevice<
     tx_buf: [u8; BUF_SIZE],
     tx_ready: Option<(usize, usize)>,
     handshake_needed: Option<usize>,
+}
+
+impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS: usize> Drop
+    for WgDevice<'a, C, MTU, BUF_SIZE, REPLAY_WORDS>
+{
+    fn drop(&mut self) {
+        self.rx_buf.zeroize();
+        self.tx_buf.zeroize();
+    }
 }
 
 impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS: usize>
@@ -213,7 +223,9 @@ impl RxToken for WgRxToken<'_> {
     where
         F: FnOnce(&[u8]) -> R,
     {
-        f(self.buf)
+        let res = f(self.buf);
+        self.buf.zeroize();
+        res
     }
 }
 
@@ -245,9 +257,10 @@ impl<C: Crypto, const BUF_SIZE: usize, const REPLAY_WORDS: usize> TxToken
                 *self.tx_ready = Some((peer_idx, wire_len));
             }
             Ok(EncapResult::NeedsHandshake { peer_idx }) => {
+                self.tx_buf[start..end].zeroize();
                 *self.handshake_needed = Some(peer_idx);
             }
-            Err(_) => {}
+            Err(_) => self.tx_buf[start..end].zeroize(),
         }
 
         res

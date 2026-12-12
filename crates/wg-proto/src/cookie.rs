@@ -12,6 +12,7 @@ use crate::wire::CookieReply;
 use crate::wire::MSG_COOKIE_REPLY;
 use zerocopy::byteorder::little_endian::U32;
 use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 pub const LABEL_MAC1: &[u8; 8] = b"mac1----";
 pub const LABEL_COOKIE: &[u8; 8] = b"cookie--";
@@ -119,7 +120,7 @@ impl CookieState {
         if !self.has_last_mac1 {
             return Err(CryptoError::DecryptionFailed);
         }
-        let mut cookie = [0u8; 16];
+        let mut cookie = Zeroizing::new([0u8; 16]);
         let mut tag = [0u8; 16];
         cookie.copy_from_slice(&reply.encrypted_cookie[..16]);
         tag.copy_from_slice(&reply.encrypted_cookie[16..32]);
@@ -128,11 +129,11 @@ impl CookieState {
             remote_cookie_key,
             &reply.nonce,
             &self.last_mac1,
-            &mut cookie,
+            &mut cookie[..],
             &tag,
         )?;
 
-        self.cookie = cookie;
+        self.cookie = *cookie;
         self.received_at = Some(now);
         self.has_last_mac1 = false;
         Ok(())
@@ -185,8 +186,8 @@ impl CookieGenerator {
         src_addr: &[u8],
         now: Instant,
     ) -> Result<[u8; 16], CookieError> {
-        let secret = *self.current_secret(rng, now)?;
-        Ok(crypto.blake2s_mac_128(&secret, &[src_addr])?)
+        let secret = Zeroizing::new(*self.current_secret(rng, now)?);
+        Ok(crypto.blake2s_mac_128(&secret[..], &[src_addr])?)
     }
 
     /// Verifies `mac2` against the expected cookie for `src_addr`.
@@ -223,19 +224,18 @@ impl CookieGenerator {
         now: Instant,
         out: &mut CookieReply,
     ) -> Result<(), CookieError> {
-        let mut cookie = self.compute_cookie(crypto, rng, src_addr, now)?;
+        let mut cookie = Zeroizing::new(self.compute_cookie(crypto, rng, src_addr, now)?);
         let mut nonce = [0u8; 24];
         rng.try_fill_bytes(&mut nonce)?;
 
-        let tag = crypto.xaead_encrypt_in_place(&self.cookie_key, &nonce, mac1, &mut cookie)?;
+        let tag = crypto.xaead_encrypt_in_place(&self.cookie_key, &nonce, mac1, &mut cookie[..])?;
 
         out.msg_type = MSG_COOKIE_REPLY;
         out.reserved = [0; 3];
         out.receiver_index = U32::new(sender_index);
         out.nonce = nonce;
-        out.encrypted_cookie[..16].copy_from_slice(&cookie);
+        out.encrypted_cookie[..16].copy_from_slice(&cookie[..]);
         out.encrypted_cookie[16..32].copy_from_slice(&tag);
-        cookie.zeroize();
         Ok(())
     }
 }
