@@ -32,6 +32,26 @@ impl Duration {
     }
 }
 
+impl From<Duration> for core::time::Duration {
+    #[inline]
+    fn from(d: Duration) -> Self {
+        core::time::Duration::from_millis(d.0)
+    }
+}
+
+impl TryFrom<core::time::Duration> for Duration {
+    type Error = core::num::TryFromIntError;
+
+    /// Converts a `core::time::Duration` to milliseconds.
+    ///
+    /// Sub-millisecond precision is truncated, and durations that do not fit in
+    /// a `u64` millisecond count return an error.
+    #[inline]
+    fn try_from(d: core::time::Duration) -> Result<Self, Self::Error> {
+        u64::try_from(d.as_millis()).map(Duration)
+    }
+}
+
 impl Instant {
     #[inline]
     pub const fn from_millis(ms: u64) -> Self {
@@ -101,6 +121,23 @@ mod tests {
         assert_eq!(Duration::from_millis(999).as_secs(), 0);
         assert_eq!(Duration::from_secs(3).as_millis(), 3_000);
         assert!(Duration::from_secs(1) > Duration::from_millis(999));
+    }
+
+    #[test]
+    fn duration_converts_to_and_from_core_duration() {
+        let core = core::time::Duration::from_millis(1_500);
+        assert_eq!(core::time::Duration::from(Duration::from_millis(1_500)), core);
+        assert_eq!(Duration::try_from(core), Ok(Duration::from_millis(1_500)));
+        assert_eq!(core::time::Duration::from(Duration::ZERO), core::time::Duration::ZERO);
+
+        // Sub-millisecond precision is truncated.
+        assert_eq!(
+            Duration::try_from(core::time::Duration::from_micros(1_500)),
+            Ok(Duration::from_millis(1))
+        );
+
+        // Durations that do not fit in a `u64` millisecond count are rejected.
+        assert!(Duration::try_from(core::time::Duration::from_secs(u64::MAX)).is_err());
     }
 
     #[test]
