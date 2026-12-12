@@ -123,7 +123,7 @@ impl<const REPLAY_WORDS: usize> Session<REPLAY_WORDS> {
 
         let (payload, tag_slot) = rest.split_at_mut(padded);
         let nonce = counter_nonce(counter);
-        let tag = crypto.aead_encrypt_in_place(&self.send_key, &nonce, &[], payload);
+        let tag = crypto.aead_encrypt_in_place(&self.send_key, &nonce, &[], payload)?;
         tag_slot[..AEAD_TAG_SIZE].copy_from_slice(&tag);
 
         self.send_nonce += 1;
@@ -265,6 +265,20 @@ mod tests {
             session.encrypt_in_place(&mut crypto, &mut buf[..31], 32, now),
             Err(SessionError::BufferTooSmall)
         );
+    }
+
+    #[test]
+    fn encrypt_rejects_overflowing_plaintext_length() {
+        let mut crypto = SoftwareCrypto;
+        let now = Instant::from_secs(1);
+        let (mut session, _) = session_pair(now);
+
+        let mut buf = [0u8; 64];
+        assert_eq!(
+            session.encrypt_in_place(&mut crypto, &mut buf, usize::MAX, now),
+            Err(SessionError::BufferTooSmall)
+        );
+        assert_eq!(session.send_nonce, 0, "a failed encryption must not consume a nonce");
     }
 
     #[test]

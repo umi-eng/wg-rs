@@ -15,6 +15,7 @@ pub mod timers;
 pub mod tunnel;
 pub mod wire;
 
+pub use cookie::CookieError;
 pub use crypto::Crypto;
 pub use crypto::CryptoError;
 pub use crypto::PublicKey;

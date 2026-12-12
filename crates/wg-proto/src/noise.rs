@@ -142,7 +142,7 @@ pub fn create_initiation<C: Crypto>(
 
     let mut enc_static = [0u8; 48];
     enc_static[..32].copy_from_slice(local_public.as_bytes());
-    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h, &mut enc_static[..32]);
+    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h, &mut enc_static[..32])?;
     enc_static[32..48].copy_from_slice(&tag);
     k.zeroize();
     h = crypto.blake2s_256(&[&h, &enc_static]);
@@ -152,7 +152,7 @@ pub fn create_initiation<C: Crypto>(
 
     let mut enc_ts = [0u8; 28];
     enc_ts[..12].copy_from_slice(tai64n.as_bytes());
-    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h, &mut enc_ts[..12]);
+    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h, &mut enc_ts[..12])?;
     enc_ts[12..28].copy_from_slice(&tag);
     k.zeroize();
     h = crypto.blake2s_256(&[&h, &enc_ts]);
@@ -166,12 +166,12 @@ pub fn create_initiation<C: Crypto>(
     out.mac1 = [0; 16];
     out.mac2 = [0; 16];
 
-    let mac1 = compute_mac1(crypto, remote_mac1_key, out.mac1_input());
+    let mac1 = compute_mac1(crypto, remote_mac1_key, out.mac1_input())?;
     out.mac1 = mac1;
     cookie_state.set_last_mac1(mac1);
 
     if let Some(cookie) = cookie_state.valid_cookie(now) {
-        out.mac2 = compute_mac2(crypto, cookie, out.mac2_input());
+        out.mac2 = compute_mac2(crypto, cookie, out.mac2_input())?;
     }
 
     Ok(PendingInitiation {
@@ -297,7 +297,7 @@ pub fn create_response<C: Crypto>(
     tau.zeroize();
 
     let mut empty = [];
-    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h, &mut empty);
+    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h, &mut empty)?;
     k.zeroize();
 
     out.msg_type = MSG_HANDSHAKE_RESPONSE;
@@ -309,12 +309,12 @@ pub fn create_response<C: Crypto>(
     out.mac1 = [0; 16];
     out.mac2 = [0; 16];
 
-    let mac1 = compute_mac1(crypto, remote_mac1_key, out.mac1_input());
+    let mac1 = compute_mac1(crypto, remote_mac1_key, out.mac1_input())?;
     out.mac1 = mac1;
     cookie_state.set_last_mac1(mac1);
 
     if let Some(cookie) = cookie_state.valid_cookie(now) {
-        out.mac2 = compute_mac2(crypto, cookie, out.mac2_input());
+        out.mac2 = compute_mac2(crypto, cookie, out.mac2_input())?;
     }
 
     // Responder: recv_key = T_i_send, send_key = T_r_send.
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(pending.local_index, 111);
         assert_eq!(init.msg_type, MSG_HANDSHAKE_INITIATION);
         assert_eq!(init.sender_index.get(), 111);
-        assert_eq!(init.mac1, compute_mac1(&mut crypto, &mac1_b, init.mac1_input()));
+        assert_eq!(init.mac1, compute_mac1(&mut crypto, &mac1_b, init.mac1_input()).unwrap());
         assert_eq!(init.mac2, [0u8; 16], "no cookie means MAC2 stays zero");
 
         let mut parsed =
@@ -572,7 +572,7 @@ mod tests {
         assert_eq!(resp.msg_type, MSG_HANDSHAKE_RESPONSE);
         assert_eq!(resp.sender_index.get(), 222);
         assert_eq!(resp.receiver_index.get(), 111);
-        assert_eq!(resp.mac1, compute_mac1(&mut crypto, &mac1_a, resp.mac1_input()));
+        assert_eq!(resp.mac1, compute_mac1(&mut crypto, &mac1_a, resp.mac1_input()).unwrap());
 
         let keys_a =
             consume_response(&mut crypto, &private_a, &mac1_a, &SecretKey::ZERO, &pending, resp)
@@ -622,13 +622,13 @@ mod tests {
         // Tampering with the encrypted static key is caught by the AEAD tag.
         let good_static = init.encrypted_static;
         init.encrypted_static[0] ^= 0x01;
-        init.mac1 = compute_mac1(&mut crypto, &mac1_b, init.mac1_input());
+        init.mac1 = compute_mac1(&mut crypto, &mac1_b, init.mac1_input()).unwrap();
         assert_eq!(
             begin_consume_initiation(&mut crypto, &private_b, &public_b, &mac1_b, init).err(),
             Some(HandshakeError::Crypto(CryptoError::DecryptionFailed))
         );
         init.encrypted_static = good_static;
-        init.mac1 = compute_mac1(&mut crypto, &mac1_b, init.mac1_input());
+        init.mac1 = compute_mac1(&mut crypto, &mac1_b, init.mac1_input()).unwrap();
 
         let mut parsed =
             begin_consume_initiation(&mut crypto, &private_b, &public_b, &mac1_b, init).unwrap();
@@ -694,7 +694,7 @@ mod tests {
 
         // Authentic MAC1 (we can compute it) but addressed to another initiation.
         resp.receiver_index.set(pending.local_index + 1);
-        resp.mac1 = compute_mac1(&mut crypto, &mac1_a, resp.mac1_input());
+        resp.mac1 = compute_mac1(&mut crypto, &mac1_a, resp.mac1_input()).unwrap();
         assert_eq!(
             consume_response(&mut crypto, &private_a, &mac1_a, &SecretKey::ZERO, &pending, resp)
                 .err(),
@@ -753,7 +753,7 @@ mod tests {
             init,
         )
         .unwrap();
-        assert_eq!(init.mac2, compute_mac2(&mut crypto, &cookie_for_a, init.mac2_input()));
+        assert_eq!(init.mac2, compute_mac2(&mut crypto, &cookie_for_a, init.mac2_input()).unwrap());
         assert_ne!(init.mac2, [0u8; 16]);
 
         // Cookie from A, as consumed by B before answering.
@@ -788,7 +788,7 @@ mod tests {
             resp,
         )
         .unwrap();
-        assert_eq!(resp.mac2, compute_mac2(&mut crypto, &cookie_for_b, resp.mac2_input()));
+        assert_eq!(resp.mac2, compute_mac2(&mut crypto, &cookie_for_b, resp.mac2_input()).unwrap());
         assert_ne!(resp.mac2, [0u8; 16]);
     }
 }

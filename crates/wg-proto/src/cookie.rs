@@ -16,6 +16,25 @@ use zeroize::Zeroize;
 pub const LABEL_MAC1: &[u8; 8] = b"mac1----";
 pub const LABEL_COOKIE: &[u8; 8] = b"cookie--";
 
+/// Failure while generating a cookie or MAC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CookieError {
+    Random(RandomError),
+    Crypto(CryptoError),
+}
+
+impl From<RandomError> for CookieError {
+    fn from(e: RandomError) -> Self {
+        Self::Random(e)
+    }
+}
+
+impl From<CryptoError> for CookieError {
+    fn from(e: CryptoError) -> Self {
+        Self::Crypto(e)
+    }
+}
+
 pub fn derive_mac1_key<C: Crypto>(crypto: &mut C, public_key: &[u8; 32]) -> [u8; 32] {
     crypto.blake2s_256(&[LABEL_MAC1, public_key])
 }
@@ -28,7 +47,7 @@ pub fn compute_mac1<C: Crypto>(
     crypto: &mut C,
     mac1_key: &[u8; 32],
     msg_without_macs: &[u8],
-) -> [u8; 16] {
+) -> Result<[u8; 16], CryptoError> {
     crypto.blake2s_mac_128(mac1_key, &[msg_without_macs])
 }
 
@@ -36,7 +55,7 @@ pub fn compute_mac2<C: Crypto>(
     crypto: &mut C,
     cookie: &[u8; 16],
     msg_without_mac2: &[u8],
-) -> [u8; 16] {
+) -> Result<[u8; 16], CryptoError> {
     crypto.blake2s_mac_128(cookie, &[msg_without_mac2])
 }
 
@@ -47,7 +66,10 @@ pub fn verify_mac1<C: Crypto>(
     msg_without_macs: &[u8],
     mac1: &[u8; 16],
 ) -> bool {
-    ct_eq(&compute_mac1(crypto, mac1_key, msg_without_macs), mac1)
+    let Ok(expected) = compute_mac1(crypto, mac1_key, msg_without_macs) else {
+        return false;
+    };
+    ct_eq(&expected, mac1)
 }
 
 /// Per-peer state for receiving CookieReply messages and attaching MAC2 to outgoing handshakes.
@@ -162,9 +184,9 @@ impl CookieGenerator {
         rng: &mut impl Random,
         src_addr: &[u8],
         now: Instant,
-    ) -> Result<[u8; 16], RandomError> {
+    ) -> Result<[u8; 16], CookieError> {
         let secret = *self.current_secret(rng, now)?;
-        Ok(crypto.blake2s_mac_128(&secret, &[src_addr]))
+        Ok(crypto.blake2s_mac_128(&secret, &[src_addr])?)
     }
 
     /// Verifies `mac2` against the expected cookie for `src_addr`.
@@ -183,7 +205,9 @@ impl CookieGenerator {
         let Ok(cookie) = self.compute_cookie(crypto, rng, src_addr, now) else {
             return false;
         };
-        let expected = compute_mac2(crypto, &cookie, msg_without_mac2);
+        let Ok(expected) = compute_mac2(crypto, &cookie, msg_without_mac2) else {
+            return false;
+        };
         ct_eq(&expected, mac2)
     }
 
@@ -198,12 +222,12 @@ impl CookieGenerator {
         src_addr: &[u8],
         now: Instant,
         out: &mut CookieReply,
-    ) -> Result<(), RandomError> {
+    ) -> Result<(), CookieError> {
         let mut cookie = self.compute_cookie(crypto, rng, src_addr, now)?;
         let mut nonce = [0u8; 24];
         rng.try_fill_bytes(&mut nonce)?;
 
-        let tag = crypto.xaead_encrypt_in_place(&self.cookie_key, &nonce, mac1, &mut cookie);
+        let tag = crypto.xaead_encrypt_in_place(&self.cookie_key, &nonce, mac1, &mut cookie)?;
 
         out.msg_type = MSG_COOKIE_REPLY;
         out.reserved = [0; 3];
@@ -264,11 +288,14 @@ mod tests {
 
         let key = [0x88u8; 32];
         let msg = [0x99u8; 60];
-        assert_eq!(compute_mac1(&mut crypto, &key, &msg), crypto.blake2s_mac_128(&key, &[&msg]));
+        assert_eq!(
+            compute_mac1(&mut crypto, &key, &msg).unwrap(),
+            crypto.blake2s_mac_128(&key, &[&msg]).unwrap()
+        );
         let cookie = [0xAAu8; 16];
         assert_eq!(
-            compute_mac2(&mut crypto, &cookie, &msg),
-            crypto.blake2s_mac_128(&cookie, &[&msg])
+            compute_mac2(&mut crypto, &cookie, &msg).unwrap(),
+            crypto.blake2s_mac_128(&cookie, &[&msg]).unwrap()
         );
     }
 
@@ -306,7 +333,7 @@ mod tests {
 
         // The decrypted cookie is the one the generator MACs with.
         let msg = [0x5Au8; 44];
-        let expected = compute_mac2(&mut crypto, &cookie, &msg);
+        let expected = compute_mac2(&mut crypto, &cookie, &msg).unwrap();
         assert!(generator.verify_mac2(&mut crypto, &mut rng, &msg, &expected, SRC, now));
         assert!(!generator.verify_mac2(&mut crypto, &mut rng, &msg, &expected, OTHER_SRC, now));
 
@@ -385,7 +412,7 @@ mod tests {
 
         assert_eq!(
             generator.create_reply(&mut crypto, &mut FailingRng, 42, &MAC1, SRC, now, reply),
-            Err(RandomError)
+            Err(CookieError::Random(RandomError))
         );
 
         // Establish a secret, then force rotation at expiry with a failing source.

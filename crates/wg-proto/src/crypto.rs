@@ -7,6 +7,10 @@ use zeroize::Zeroize;
 pub enum CryptoError {
     /// DH shared secret was the all-zero low-order point.
     InvalidKey,
+    /// A keyed MAC was given a key longer than 32 bytes.
+    InvalidKeyLength,
+    /// AEAD encryption failed (for example, the input exceeded the cipher's limit).
+    EncryptionFailed,
     /// AEAD authentication tag verification failed.
     DecryptionFailed,
 }
@@ -102,16 +106,20 @@ pub trait Crypto {
     fn blake2s_256(&mut self, inputs: &[&[u8]]) -> [u8; 32];
 
     /// Keyed BLAKE2s-128 (16-byte MAC) with `key` (16 or 32 bytes) over `inputs`.
-    fn blake2s_mac_128(&mut self, key: &[u8], inputs: &[&[u8]]) -> [u8; 16];
+    ///
+    /// Returns [`CryptoError::InvalidKeyLength`] if `key` is longer than 32 bytes.
+    fn blake2s_mac_128(&mut self, key: &[u8], inputs: &[&[u8]]) -> Result<[u8; 16], CryptoError>;
 
     /// ChaCha20-Poly1305 in-place encryption, returning the 16-byte authentication tag.
+    ///
+    /// Returns [`CryptoError::EncryptionFailed`] if the buffer exceeds the cipher's limit.
     fn aead_encrypt_in_place(
         &mut self,
         key: &[u8; 32],
         nonce: &[u8; 12],
         aad: &[u8],
         buffer: &mut [u8],
-    ) -> [u8; 16];
+    ) -> Result<[u8; 16], CryptoError>;
 
     /// ChaCha20-Poly1305 in-place decryption with detached 16-byte tag.
     fn aead_decrypt_in_place(
@@ -124,13 +132,15 @@ pub trait Crypto {
     ) -> Result<(), CryptoError>;
 
     /// XChaCha20-Poly1305 in-place encryption (used for CookieReply).
+    ///
+    /// Returns [`CryptoError::EncryptionFailed`] if the buffer exceeds the cipher's limit.
     fn xaead_encrypt_in_place(
         &mut self,
         key: &[u8; 32],
         nonce: &[u8; 24],
         aad: &[u8],
         buffer: &mut [u8],
-    ) -> [u8; 16];
+    ) -> Result<[u8; 16], CryptoError>;
 
     /// XChaCha20-Poly1305 in-place decryption (used for CookieReply).
     fn xaead_decrypt_in_place(
@@ -158,7 +168,14 @@ pub fn counter_nonce(counter: u64) -> [u8; 12] {
 }
 
 /// RFC 2104 HMAC-BLAKE2s-256 built atop [`Crypto::blake2s_256`].
-pub fn hmac_blake2s<C: Crypto>(crypto: &mut C, key: &[u8], inputs: &[&[u8]]) -> [u8; 32] {
+///
+/// Accepts at most three input chunks; passing more is a compile-time error.
+pub fn hmac_blake2s<C: Crypto, const N: usize>(
+    crypto: &mut C,
+    key: &[u8],
+    inputs: [&[u8]; N],
+) -> [u8; 32] {
+    const { assert!(N <= 3, "HMAC-BLAKE2s supports at most 3 input chunks") };
     const BLOCK_SIZE: usize = 64;
     let mut key_block = [0u8; BLOCK_SIZE];
     if key.len() <= BLOCK_SIZE {
@@ -175,14 +192,11 @@ pub fn hmac_blake2s<C: Crypto>(crypto: &mut C, key: &[u8], inputs: &[&[u8]]) -> 
         opad[i] ^= key_block[i];
     }
 
-    // Up to 4 input chunks cover all WireGuard KDF call sites without heap allocation.
-    debug_assert!(inputs.len() <= 3);
+    // Four slots cover the ipad plus the maximum of three input chunks.
     let mut inner_slices: [&[u8]; 4] = [&[]; 4];
     inner_slices[0] = &ipad;
-    for (i, s) in inputs.iter().enumerate() {
-        inner_slices[i + 1] = s;
-    }
-    let inner_hash = crypto.blake2s_256(&inner_slices[..inputs.len() + 1]);
+    inner_slices[1..N + 1].copy_from_slice(&inputs);
+    let inner_hash = crypto.blake2s_256(&inner_slices[..N + 1]);
     let out = crypto.blake2s_256(&[&opad, &inner_hash]);
 
     key_block.zeroize();
@@ -192,16 +206,16 @@ pub fn hmac_blake2s<C: Crypto>(crypto: &mut C, key: &[u8], inputs: &[&[u8]]) -> 
 }
 
 pub fn kdf1<C: Crypto>(crypto: &mut C, key: &[u8; 32], input: &[u8]) -> [u8; 32] {
-    let mut t0 = hmac_blake2s(crypto, key, &[input]);
-    let t1 = hmac_blake2s(crypto, &t0, &[&[0x01]]);
+    let mut t0 = hmac_blake2s(crypto, key, [input]);
+    let t1 = hmac_blake2s(crypto, &t0, [&[0x01]]);
     t0.zeroize();
     t1
 }
 
 pub fn kdf2<C: Crypto>(crypto: &mut C, key: &[u8; 32], input: &[u8]) -> ([u8; 32], [u8; 32]) {
-    let mut t0 = hmac_blake2s(crypto, key, &[input]);
-    let t1 = hmac_blake2s(crypto, &t0, &[&[0x01]]);
-    let t2 = hmac_blake2s(crypto, &t0, &[&t1, &[0x02]]);
+    let mut t0 = hmac_blake2s(crypto, key, [input]);
+    let t1 = hmac_blake2s(crypto, &t0, [&[0x01]]);
+    let t2 = hmac_blake2s(crypto, &t0, [&t1, &[0x02]]);
     t0.zeroize();
     (t1, t2)
 }
@@ -211,10 +225,10 @@ pub fn kdf3<C: Crypto>(
     key: &[u8; 32],
     input: &[u8],
 ) -> ([u8; 32], [u8; 32], [u8; 32]) {
-    let mut t0 = hmac_blake2s(crypto, key, &[input]);
-    let t1 = hmac_blake2s(crypto, &t0, &[&[0x01]]);
-    let t2 = hmac_blake2s(crypto, &t0, &[&t1, &[0x02]]);
-    let t3 = hmac_blake2s(crypto, &t0, &[&t2, &[0x03]]);
+    let mut t0 = hmac_blake2s(crypto, key, [input]);
+    let t1 = hmac_blake2s(crypto, &t0, [&[0x01]]);
+    let t2 = hmac_blake2s(crypto, &t0, [&t1, &[0x02]]);
+    let t3 = hmac_blake2s(crypto, &t0, [&t2, &[0x03]]);
     t0.zeroize();
     (t1, t2, t3)
 }
@@ -263,13 +277,17 @@ mod software {
             hasher.finalize().into()
         }
 
-        fn blake2s_mac_128(&mut self, key: &[u8], inputs: &[&[u8]]) -> [u8; 16] {
+        fn blake2s_mac_128(
+            &mut self,
+            key: &[u8],
+            inputs: &[&[u8]],
+        ) -> Result<[u8; 16], CryptoError> {
             let mut mac = Blake2sMac::<U16>::new_from_slice(key)
-                .expect("WireGuard BLAKE2s MAC key must be <= 32 bytes");
+                .map_err(|_| CryptoError::InvalidKeyLength)?;
             for input in inputs {
                 mac.update(input);
             }
-            mac.finalize().into_bytes().into()
+            Ok(mac.finalize().into_bytes().into())
         }
 
         fn aead_encrypt_in_place(
@@ -278,12 +296,12 @@ mod software {
             nonce: &[u8; 12],
             aad: &[u8],
             buffer: &mut [u8],
-        ) -> [u8; 16] {
+        ) -> Result<[u8; 16], CryptoError> {
             let cipher = ChaCha20Poly1305::new(key.into());
             cipher
                 .encrypt_inout_detached(nonce.into(), aad, buffer.into())
-                .expect("ChaCha20-Poly1305 buffer size within limits")
-                .into()
+                .map(|tag| tag.into())
+                .map_err(|_| CryptoError::EncryptionFailed)
         }
 
         fn aead_decrypt_in_place(
@@ -306,12 +324,12 @@ mod software {
             nonce: &[u8; 24],
             aad: &[u8],
             buffer: &mut [u8],
-        ) -> [u8; 16] {
+        ) -> Result<[u8; 16], CryptoError> {
             let cipher = XChaCha20Poly1305::new(key.into());
             cipher
                 .encrypt_inout_detached(nonce.into(), aad, buffer.into())
-                .expect("XChaCha20-Poly1305 buffer size within limits")
-                .into()
+                .map(|tag| tag.into())
+                .map_err(|_| CryptoError::EncryptionFailed)
         }
 
         fn xaead_decrypt_in_place(
@@ -378,9 +396,28 @@ mod tests {
         let long_key = [0xABu8; 65];
         let hashed_key = crypto.blake2s_256(&[&long_key]);
         assert_eq!(
-            hmac_blake2s(&mut crypto, &long_key, &[b"payload"]),
-            hmac_blake2s(&mut crypto, &hashed_key, &[b"payload"])
+            hmac_blake2s(&mut crypto, &long_key, [b"payload"]),
+            hmac_blake2s(&mut crypto, &hashed_key, [b"payload"])
         );
+    }
+
+    #[cfg(feature = "software-crypto")]
+    #[test]
+    fn hmac_accepts_three_input_chunks() {
+        let mut crypto = SoftwareCrypto;
+        let key = [0x11u8; 32];
+
+        // Manual HMAC-BLAKE2s over ipad || one || two || three.
+        let mut ipad = [0x36u8; 64];
+        let mut opad = [0x5cu8; 64];
+        for (i, b) in key.iter().enumerate() {
+            ipad[i] ^= b;
+            opad[i] ^= b;
+        }
+        let inner = crypto.blake2s_256(&[&ipad, b"one", b"two", b"three"]);
+        let expected = crypto.blake2s_256(&[&opad, &inner]);
+
+        assert_eq!(hmac_blake2s(&mut crypto, &key, [b"one", b"two", b"three"]), expected);
     }
 
     #[cfg(feature = "software-crypto")]
@@ -426,13 +463,24 @@ mod tests {
         let mut crypto = SoftwareCrypto;
         assert_eq!(crypto.blake2s_256(&[b"ab", b"cd", b"ef"]), crypto.blake2s_256(&[b"abcdef"]));
         assert_eq!(
-            crypto.blake2s_mac_128(&[0x01u8; 16], &[b"ab", b"cd"]),
-            crypto.blake2s_mac_128(&[0x01u8; 16], &[b"abcd"])
+            crypto.blake2s_mac_128(&[0x01u8; 16], &[b"ab", b"cd"]).unwrap(),
+            crypto.blake2s_mac_128(&[0x01u8; 16], &[b"abcd"]).unwrap()
         );
         assert_ne!(
-            crypto.blake2s_mac_128(&[0x01u8; 32], &[b"abcd"]),
-            crypto.blake2s_mac_128(&[0x02u8; 32], &[b"abcd"])
+            crypto.blake2s_mac_128(&[0x01u8; 32], &[b"abcd"]).unwrap(),
+            crypto.blake2s_mac_128(&[0x02u8; 32], &[b"abcd"]).unwrap()
         );
+    }
+
+    #[cfg(feature = "software-crypto")]
+    #[test]
+    fn blake2s_mac_rejects_keys_longer_than_32_bytes() {
+        let mut crypto = SoftwareCrypto;
+        assert_eq!(
+            crypto.blake2s_mac_128(&[0u8; 33], &[b"payload"]),
+            Err(CryptoError::InvalidKeyLength)
+        );
+        assert!(crypto.blake2s_mac_128(&[0u8; 32], &[b"payload"]).is_ok());
     }
 
     #[cfg(feature = "software-crypto")]
@@ -444,7 +492,7 @@ mod tests {
         let plaintext = *b"attack at dawn!!";
 
         let mut buf = plaintext;
-        let tag = crypto.aead_encrypt_in_place(&key, &nonce, b"aad", &mut buf);
+        let tag = crypto.aead_encrypt_in_place(&key, &nonce, b"aad", &mut buf).unwrap();
         let ciphertext = buf;
         assert_ne!(ciphertext, plaintext);
 
@@ -476,7 +524,7 @@ mod tests {
         let plaintext = *b"cookie-cookie-12";
 
         let mut buf = plaintext;
-        let tag = crypto.xaead_encrypt_in_place(&key, &nonce, b"mac1", &mut buf);
+        let tag = crypto.xaead_encrypt_in_place(&key, &nonce, b"mac1", &mut buf).unwrap();
         let ciphertext = buf;
 
         crypto.xaead_decrypt_in_place(&key, &nonce, b"mac1", &mut buf, &tag).unwrap();
