@@ -21,6 +21,7 @@ use crate::wire::MSG_HANDSHAKE_INITIATION;
 use crate::wire::MSG_HANDSHAKE_RESPONSE;
 use zerocopy::byteorder::little_endian::U32;
 use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 pub const CONSTRUCTION: &[u8] = b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
 pub const IDENTIFIER: &[u8] = b"WireGuard v1 zx2c4 Jason@zx2c4.com";
@@ -125,37 +126,36 @@ pub fn create_initiation<C: Crypto>(
     now: Instant,
     out: &mut HandshakeInitiation,
 ) -> Result<PendingInitiation, HandshakeError> {
-    let mut c = INITIAL_CHAIN_KEY;
-    let mut h = crypto.blake2s_256(&[&INITIAL_HASH, remote_public.as_bytes()]);
+    let mut c = Zeroizing::new(INITIAL_CHAIN_KEY);
+    let mut h = Zeroizing::new(crypto.blake2s_256(&[&INITIAL_HASH, remote_public.as_bytes()]));
 
-    let mut ephemeral_private = [0u8; 32];
-    rng.try_fill_bytes(&mut ephemeral_private)?;
+    let mut ephemeral_private = Zeroizing::new([0u8; 32]);
+    rng.try_fill_bytes(&mut ephemeral_private[..])?;
     let ephemeral_public = crypto.public_key(&ephemeral_private);
 
-    c = kdf1(crypto, &c, &ephemeral_public);
-    h = crypto.blake2s_256(&[&h, &ephemeral_public]);
+    *c = kdf1(crypto, &c, &ephemeral_public);
+    *h = crypto.blake2s_256(&[&h[..], &ephemeral_public]);
 
-    let mut ss = crypto.dh(&ephemeral_private, remote_public.as_bytes())?;
-    let (new_c, mut k) = kdf2(crypto, &c, &ss);
-    ss.zeroize();
-    c = new_c;
+    let ss = Zeroizing::new(crypto.dh(&ephemeral_private, remote_public.as_bytes())?);
+    let (new_c, k) = kdf2(crypto, &c, &ss[..]);
+    let k = Zeroizing::new(k);
+    *c = new_c;
 
     let mut enc_static = [0u8; 48];
     enc_static[..32].copy_from_slice(local_public.as_bytes());
-    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h, &mut enc_static[..32])?;
+    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h[..], &mut enc_static[..32])?;
     enc_static[32..48].copy_from_slice(&tag);
-    k.zeroize();
-    h = crypto.blake2s_256(&[&h, &enc_static]);
+    *h = crypto.blake2s_256(&[&h[..], &enc_static]);
 
-    let (new_c, mut k) = kdf2(crypto, &c, static_dh);
-    c = new_c;
+    let (new_c, k) = kdf2(crypto, &c, static_dh);
+    let k = Zeroizing::new(k);
+    *c = new_c;
 
     let mut enc_ts = [0u8; 28];
     enc_ts[..12].copy_from_slice(tai64n.as_bytes());
-    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h, &mut enc_ts[..12])?;
+    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h[..], &mut enc_ts[..12])?;
     enc_ts[12..28].copy_from_slice(&tag);
-    k.zeroize();
-    h = crypto.blake2s_256(&[&h, &enc_ts]);
+    *h = crypto.blake2s_256(&[&h[..], &enc_ts]);
 
     out.msg_type = MSG_HANDSHAKE_INITIATION;
     out.reserved = [0; 3];
@@ -175,9 +175,9 @@ pub fn create_initiation<C: Crypto>(
     }
 
     Ok(PendingInitiation {
-        chaining_key: c,
-        hash: h,
-        ephemeral_private,
+        chaining_key: *c,
+        hash: *h,
+        ephemeral_private: *ephemeral_private,
         local_index,
         created_at: now,
     })
@@ -198,31 +198,29 @@ pub fn begin_consume_initiation<C: Crypto>(
         return Err(HandshakeError::InvalidMac1);
     }
 
-    let mut c = INITIAL_CHAIN_KEY;
-    let mut h = crypto.blake2s_256(&[&INITIAL_HASH, local_public.as_bytes()]);
+    let mut c = Zeroizing::new(INITIAL_CHAIN_KEY);
+    let mut h = Zeroizing::new(crypto.blake2s_256(&[&INITIAL_HASH, local_public.as_bytes()]));
 
-    c = kdf1(crypto, &c, &msg.unencrypted_ephemeral);
-    h = crypto.blake2s_256(&[&h, &msg.unencrypted_ephemeral]);
+    *c = kdf1(crypto, &c, &msg.unencrypted_ephemeral);
+    *h = crypto.blake2s_256(&[&h[..], &msg.unencrypted_ephemeral]);
 
-    let mut ss = crypto.dh(local_private.as_bytes(), &msg.unencrypted_ephemeral)?;
-    let (new_c, mut k) = kdf2(crypto, &c, &ss);
-    ss.zeroize();
-    c = new_c;
+    let ss = Zeroizing::new(crypto.dh(local_private.as_bytes(), &msg.unencrypted_ephemeral)?);
+    let (new_c, k) = kdf2(crypto, &c, &ss[..]);
+    let k = Zeroizing::new(k);
+    *c = new_c;
 
     let mut remote_static = [0u8; 32];
     remote_static.copy_from_slice(&msg.encrypted_static[..32]);
     let mut tag = [0u8; 16];
     tag.copy_from_slice(&msg.encrypted_static[32..48]);
 
-    let decrypt_res = crypto.aead_decrypt_in_place(&k, &ZERO_NONCE, &h, &mut remote_static, &tag);
-    k.zeroize();
-    decrypt_res?;
+    crypto.aead_decrypt_in_place(&k, &ZERO_NONCE, &h[..], &mut remote_static, &tag)?;
 
-    h = crypto.blake2s_256(&[&h, &msg.encrypted_static]);
+    *h = crypto.blake2s_256(&[&h[..], &msg.encrypted_static]);
 
     Ok(ParsedInitiation {
-        chaining_key: c,
-        hash: h,
+        chaining_key: *c,
+        hash: *h,
         remote_ephemeral: msg.unencrypted_ephemeral,
         remote_static: PublicKey(remote_static),
         remote_index: msg.sender_index.get(),
@@ -272,33 +270,30 @@ pub fn create_response<C: Crypto>(
     now: Instant,
     out: &mut HandshakeResponse,
 ) -> Result<TransportKeys, HandshakeError> {
-    let mut c = parsed.chaining_key;
-    let mut h = parsed.hash;
+    let mut c = Zeroizing::new(parsed.chaining_key);
+    let mut h = Zeroizing::new(parsed.hash);
 
-    let mut ephemeral_private = [0u8; 32];
-    rng.try_fill_bytes(&mut ephemeral_private)?;
+    let mut ephemeral_private = Zeroizing::new([0u8; 32]);
+    rng.try_fill_bytes(&mut ephemeral_private[..])?;
     let ephemeral_public = crypto.public_key(&ephemeral_private);
 
-    c = kdf1(crypto, &c, &ephemeral_public);
-    h = crypto.blake2s_256(&[&h, &ephemeral_public]);
+    *c = kdf1(crypto, &c, &ephemeral_public);
+    *h = crypto.blake2s_256(&[&h[..], &ephemeral_public]);
 
-    let mut ss_ee = crypto.dh(&ephemeral_private, &parsed.remote_ephemeral)?;
-    c = kdf1(crypto, &c, &ss_ee);
-    ss_ee.zeroize();
+    let ss_ee = Zeroizing::new(crypto.dh(&ephemeral_private, &parsed.remote_ephemeral)?);
+    *c = kdf1(crypto, &c, &ss_ee[..]);
 
-    let mut ss_es = crypto.dh(&ephemeral_private, parsed.remote_static.as_bytes())?;
-    c = kdf1(crypto, &c, &ss_es);
-    ss_es.zeroize();
-    ephemeral_private.zeroize();
+    let ss_es = Zeroizing::new(crypto.dh(&ephemeral_private, parsed.remote_static.as_bytes())?);
+    *c = kdf1(crypto, &c, &ss_es[..]);
 
-    let (new_c, mut tau, mut k) = kdf3(crypto, &c, preshared_key.as_bytes());
-    c = new_c;
-    h = crypto.blake2s_256(&[&h, &tau]);
-    tau.zeroize();
+    let (new_c, tau, k) = kdf3(crypto, &c, preshared_key.as_bytes());
+    let tau = Zeroizing::new(tau);
+    let k = Zeroizing::new(k);
+    *c = new_c;
+    *h = crypto.blake2s_256(&[&h[..], &tau[..]]);
 
     let mut empty = [];
-    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h, &mut empty)?;
-    k.zeroize();
+    let tag = crypto.aead_encrypt_in_place(&k, &ZERO_NONCE, &h[..], &mut empty)?;
 
     out.msg_type = MSG_HANDSHAKE_RESPONSE;
     out.reserved = [0; 3];
@@ -319,8 +314,6 @@ pub fn create_response<C: Crypto>(
 
     // Responder: recv_key = T_i_send, send_key = T_r_send.
     let (t_i_send, t_r_send) = kdf2(crypto, &c, &[]);
-    c.zeroize();
-    h.zeroize();
 
     Ok(TransportKeys { send_key: t_r_send, recv_key: t_i_send })
 }
@@ -341,35 +334,29 @@ pub fn consume_response<C: Crypto>(
         return Err(HandshakeError::UnexpectedResponse);
     }
 
-    let mut c = pending.chaining_key;
-    let mut h = pending.hash;
+    let mut c = Zeroizing::new(pending.chaining_key);
+    let mut h = Zeroizing::new(pending.hash);
 
-    c = kdf1(crypto, &c, &msg.unencrypted_ephemeral);
-    h = crypto.blake2s_256(&[&h, &msg.unencrypted_ephemeral]);
+    *c = kdf1(crypto, &c, &msg.unencrypted_ephemeral);
+    *h = crypto.blake2s_256(&[&h[..], &msg.unencrypted_ephemeral]);
 
-    let mut ss_ee = crypto.dh(&pending.ephemeral_private, &msg.unencrypted_ephemeral)?;
-    c = kdf1(crypto, &c, &ss_ee);
-    ss_ee.zeroize();
+    let ss_ee = Zeroizing::new(crypto.dh(&pending.ephemeral_private, &msg.unencrypted_ephemeral)?);
+    *c = kdf1(crypto, &c, &ss_ee[..]);
 
-    let mut ss_se = crypto.dh(local_private.as_bytes(), &msg.unencrypted_ephemeral)?;
-    c = kdf1(crypto, &c, &ss_se);
-    ss_se.zeroize();
+    let ss_se = Zeroizing::new(crypto.dh(local_private.as_bytes(), &msg.unencrypted_ephemeral)?);
+    *c = kdf1(crypto, &c, &ss_se[..]);
 
-    let (new_c, mut tau, mut k) = kdf3(crypto, &c, preshared_key.as_bytes());
-    c = new_c;
-    h = crypto.blake2s_256(&[&h, &tau]);
-    tau.zeroize();
+    let (new_c, tau, k) = kdf3(crypto, &c, preshared_key.as_bytes());
+    let tau = Zeroizing::new(tau);
+    let k = Zeroizing::new(k);
+    *c = new_c;
+    *h = crypto.blake2s_256(&[&h[..], &tau[..]]);
 
     let mut empty = [];
-    let decrypt_res =
-        crypto.aead_decrypt_in_place(&k, &ZERO_NONCE, &h, &mut empty, &msg.encrypted_nothing);
-    k.zeroize();
-    decrypt_res?;
+    crypto.aead_decrypt_in_place(&k, &ZERO_NONCE, &h[..], &mut empty, &msg.encrypted_nothing)?;
 
     // Initiator: send_key = T_i_send, recv_key = T_r_send.
     let (t_i_send, t_r_send) = kdf2(crypto, &c, &[]);
-    c.zeroize();
-    h.zeroize();
 
     Ok(TransportKeys { send_key: t_i_send, recv_key: t_r_send })
 }
