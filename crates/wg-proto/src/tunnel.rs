@@ -20,6 +20,7 @@ use crate::routing::RoutingError;
 use crate::routing::parse_inner_ip;
 use crate::session::Session;
 use crate::session::SessionError;
+use crate::time::Duration;
 use crate::time::Instant;
 use crate::time::Tai64n;
 use crate::timers::REKEY_AFTER_MESSAGES;
@@ -39,6 +40,11 @@ use crate::wire::WireError;
 use crate::wire::classify;
 use core::net::IpAddr;
 use managed::ManagedSlice;
+
+/// Inbound handshakes within [`UNDER_LOAD_WINDOW`] that enable cookie mitigation.
+const UNDER_LOAD_HANDSHAKE_LIMIT: u32 = 8;
+/// Window over which inbound handshakes are counted for automatic under-load detection.
+const UNDER_LOAD_WINDOW: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TunnelError {
@@ -128,6 +134,8 @@ pub struct Tunnel<'a, C: Crypto, const REPLAY_WORDS: usize = 32> {
     cookie_gen: CookieGenerator,
     peers: ManagedSlice<'a, Peer<'a, REPLAY_WORDS>>,
     under_load: bool,
+    handshake_count: u32,
+    handshake_window_start: Option<Instant>,
     crypto: C,
 }
 
@@ -147,6 +155,8 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             cookie_gen,
             peers,
             under_load: false,
+            handshake_count: 0,
+            handshake_window_start: None,
             crypto,
         }
     }
@@ -168,8 +178,40 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
     }
 
     /// Enables or disables MAC2/CookieReply DoS mitigation on incoming handshakes.
+    ///
+    /// Mitigation also activates automatically after more than 8 handshakes in
+    /// one second. Call this with `true` when the platform detects pressure
+    /// earlier (for example, a full handshake queue) so MAC2 is verified before
+    /// any Curve25519 work.
     pub fn set_under_load(&mut self, under_load: bool) {
         self.under_load = under_load;
+    }
+
+    /// Returns whether cookie mitigation is active at `now`.
+    pub fn is_under_load(&self, now: Instant) -> bool {
+        self.under_load
+            || self.handshake_window_start.is_some_and(|start| {
+                now.saturating_duration_since(start) < UNDER_LOAD_WINDOW
+                    && self.handshake_count > UNDER_LOAD_HANDSHAKE_LIMIT
+            })
+    }
+
+    /// Number of inbound handshakes counted in the current under-load window.
+    pub fn handshake_count(&self) -> u32 {
+        self.handshake_count
+    }
+
+    /// Records an inbound handshake and returns whether cookie mitigation applies.
+    fn note_handshake(&mut self, now: Instant) -> bool {
+        let expired = self
+            .handshake_window_start
+            .is_none_or(|start| now.saturating_duration_since(start) >= UNDER_LOAD_WINDOW);
+        if expired {
+            self.handshake_window_start = Some(now);
+            self.handshake_count = 0;
+        }
+        self.handshake_count = self.handshake_count.saturating_add(1);
+        self.is_under_load(now)
     }
 
     /// Selects the peer with the longest matching `AllowedIp` prefix for `dst`.
@@ -354,7 +396,8 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             return Err(TunnelError::Handshake(HandshakeError::InvalidMac1));
         }
 
-        if self.under_load
+        let under_load = self.note_handshake(now);
+        if under_load
             && !self.cookie_gen.verify_mac2(
                 &mut self.crypto,
                 rng,
@@ -444,7 +487,8 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             return Err(TunnelError::Handshake(HandshakeError::InvalidMac1));
         }
 
-        if self.under_load
+        let under_load = self.note_handshake(now);
+        if under_load
             && !self.cookie_gen.verify_mac2(
                 &mut self.crypto,
                 rng,
@@ -935,6 +979,50 @@ mod tests {
             tun_b.decapsulate_in_place(&mut init, b"a", t(11), &mut rng_b, &mut unused).unwrap(),
             DecapResult::SendReply { peer_idx: Some(0), len: HANDSHAKE_RESP_SIZE }
         );
+    }
+
+    #[test]
+    fn automatic_under_load_after_handshake_burst() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let mut allowed_a = all_ips();
+        let mut allowed_b = all_ips();
+        let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut rng_a = StepRng(40);
+        let mut rng_b = StepRng(41);
+        let now = t(10);
+        let mut reply = [0u8; HANDSHAKE_RESP_SIZE];
+
+        for i in 0..=UNDER_LOAD_HANDSHAKE_LIMIT {
+            let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+            tun_a
+                .initiate_handshake(0, now, tai(u64::from(i) + 1, 0), &mut rng_a, &mut init)
+                .unwrap();
+            let result =
+                tun_b.decapsulate_in_place(&mut init, b"a", now, &mut rng_b, &mut reply).unwrap();
+            if i < UNDER_LOAD_HANDSHAKE_LIMIT {
+                assert_eq!(
+                    result,
+                    DecapResult::SendReply { peer_idx: Some(0), len: HANDSHAKE_RESP_SIZE }
+                );
+            } else {
+                assert_eq!(
+                    result,
+                    DecapResult::SendReply { peer_idx: None, len: COOKIE_REPLY_SIZE }
+                );
+            }
+        }
+
+        assert!(tun_b.is_under_load(now));
+        assert_eq!(tun_b.handshake_count(), UNDER_LOAD_HANDSHAKE_LIMIT + 1);
+        // The window expires, so a later handshake is no longer treated as under load.
+        assert!(!tun_b.is_under_load(now.saturating_add(UNDER_LOAD_WINDOW)));
     }
 
     #[test]
