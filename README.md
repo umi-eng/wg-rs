@@ -20,6 +20,14 @@
 - `precomputed-tables`: Enables `x25519-dalek` precomputed tables for faster basepoint multiplication at the cost of flash space.
 - `alloc` / `std`: Enables owned `ManagedSlice` variants.
 
+## DoS mitigation
+
+`Tunnel` verifies MAC1 on every handshake and enables MAC2 cookie verification
+automatically after more than 8 handshakes in one second. Call
+`Tunnel::set_under_load(true)` when the platform detects pressure earlier (for
+example, a full handshake queue), and `Tunnel::is_under_load(now)` to observe
+the current state.
+
 ## Verification
 
 ```sh
