@@ -12,43 +12,69 @@ pub enum RoutingError {
 }
 
 /// CIDR prefix allowed for a peer (cryptokey routing entry).
+///
+/// Constructors clamp `prefix_len` to the address width, so entries are always
+/// valid and [`matches`](Self::matches) cannot panic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllowedIp {
-    pub addr: IpAddr,
-    pub prefix_len: u8,
+    addr: IpAddr,
+    prefix_len: u8,
 }
 
 impl AllowedIp {
+    /// Creates an entry for `addr`, clamping `prefix_len` to the address width.
+    pub const fn new(addr: IpAddr, prefix_len: u8) -> Self {
+        let max = match addr {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        Self { addr, prefix_len: if prefix_len > max { max } else { prefix_len } }
+    }
+
     pub const fn v4(addr: Ipv4Addr, prefix_len: u8) -> Self {
-        Self { addr: IpAddr::V4(addr), prefix_len: if prefix_len > 32 { 32 } else { prefix_len } }
+        Self::new(IpAddr::V4(addr), prefix_len)
     }
 
     pub const fn v6(addr: Ipv6Addr, prefix_len: u8) -> Self {
-        Self { addr: IpAddr::V6(addr), prefix_len: if prefix_len > 128 { 128 } else { prefix_len } }
+        Self::new(IpAddr::V6(addr), prefix_len)
+    }
+
+    pub const fn addr(&self) -> IpAddr {
+        self.addr
+    }
+
+    pub const fn prefix_len(&self) -> u8 {
+        self.prefix_len
     }
 
     /// Returns `true` if `ip` falls within this CIDR prefix.
     pub fn matches(&self, ip: IpAddr) -> bool {
         match (self.addr, ip) {
             (IpAddr::V4(net), IpAddr::V4(target)) => {
-                if self.prefix_len == 0 {
-                    return true;
-                }
-                let mask = !0u32 << (32 - self.prefix_len);
+                let mask = v4_mask(self.prefix_len);
                 (u32::from_be_bytes(net.octets()) & mask)
                     == (u32::from_be_bytes(target.octets()) & mask)
             }
             (IpAddr::V6(net), IpAddr::V6(target)) => {
-                if self.prefix_len == 0 {
-                    return true;
-                }
-                let mask = !0u128 << (128 - self.prefix_len);
+                let mask = v6_mask(self.prefix_len);
                 (u128::from_be_bytes(net.octets()) & mask)
                     == (u128::from_be_bytes(target.octets()) & mask)
             }
             _ => false,
         }
     }
+}
+
+/// Network mask for `prefix_len`, clamped to 32 bits.
+const fn v4_mask(prefix_len: u8) -> u32 {
+    let prefix = if prefix_len > 32 { 32 } else { prefix_len };
+    if prefix == 0 { 0 } else { !0u32 << (32 - prefix) }
+}
+
+/// Network mask for `prefix_len`, clamped to 128 bits.
+const fn v6_mask(prefix_len: u8) -> u128 {
+    let prefix = if prefix_len > 128 { 128 } else { prefix_len };
+    if prefix == 0 { 0 } else { !0u128 << (128 - prefix) }
 }
 
 /// Extracted metadata from a decrypted inner IPv4/IPv6 packet.
@@ -151,8 +177,8 @@ mod tests {
 
     #[test]
     fn prefix_lengths_are_clamped_to_address_width() {
-        assert_eq!(AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 0), 99).prefix_len, 32);
-        assert_eq!(AllowedIp::v6(Ipv6Addr::LOCALHOST, 200).prefix_len, 128);
+        assert_eq!(AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 0), 99).prefix_len(), 32);
+        assert_eq!(AllowedIp::v6(Ipv6Addr::LOCALHOST, 200).prefix_len(), 128);
 
         let host = AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 1), 99);
         assert!(host.matches(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
@@ -161,6 +187,52 @@ mod tests {
         let any_v6 = AllowedIp::v6(Ipv6Addr::UNSPECIFIED, 0);
         assert!(any_v6.matches(IpAddr::V6(Ipv6Addr::new(1, 2, 3, 4, 5, 6, 7, 8))));
         assert!(!any_v6.matches(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    }
+
+    #[test]
+    fn new_clamps_prefix_len_per_address_family() {
+        let v4_addr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let v4 = AllowedIp::new(v4_addr, 255);
+        assert_eq!(v4.addr(), v4_addr);
+        assert_eq!(v4.prefix_len(), 32);
+        assert!(v4.matches(v4_addr));
+        assert!(!v4.matches(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))));
+
+        let v6_addr = IpAddr::V6(Ipv6Addr::LOCALHOST);
+        let v6 = AllowedIp::new(v6_addr, 255);
+        assert_eq!(v6.addr(), v6_addr);
+        assert_eq!(v6.prefix_len(), 128);
+        assert!(v6.matches(v6_addr));
+        assert!(!v6.matches(IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 2))));
+    }
+
+    #[test]
+    fn oversized_prefix_len_never_widens_the_match() {
+        // Regression for H1: an oversized prefix used to underflow the mask
+        // shift (panic in debug, /1-like match in release).
+        let host = AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 1), 33);
+        assert_eq!(host.prefix_len(), 32);
+        assert!(host.matches(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
+        assert!(!host.matches(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))));
+        assert!(!host.matches(IpAddr::V4(Ipv4Addr::new(11, 0, 0, 1))));
+
+        let host6 = AllowedIp::v6(Ipv6Addr::LOCALHOST, 129);
+        assert_eq!(host6.prefix_len(), 128);
+        assert!(host6.matches(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert!(!host6.matches(IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 2))));
+    }
+
+    #[test]
+    fn matches_is_total_for_invalid_prefix_lengths() {
+        // Fields are private, but `matches` must stay panic-free even if an
+        // invariant is ever violated internally.
+        let v4 = AllowedIp { addr: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), prefix_len: 33 };
+        assert!(v4.matches(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
+        assert!(!v4.matches(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))));
+
+        let v6 = AllowedIp { addr: IpAddr::V6(Ipv6Addr::LOCALHOST), prefix_len: 200 };
+        assert!(v6.matches(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert!(!v6.matches(IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 2))));
     }
 
     #[test]
