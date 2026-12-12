@@ -3,6 +3,7 @@
 use crate::crypto::Crypto;
 use crate::crypto::CryptoError;
 use crate::crypto::Random;
+use crate::crypto::RandomError;
 use crate::crypto::ct_eq;
 use crate::time::Instant;
 use crate::timers::COOKIE_LIFETIME;
@@ -139,16 +140,20 @@ impl CookieGenerator {
         }
     }
 
-    fn current_secret(&mut self, rng: &mut impl Random, now: Instant) -> &[u8; 32] {
+    fn current_secret(
+        &mut self,
+        rng: &mut impl Random,
+        now: Instant,
+    ) -> Result<&[u8; 32], RandomError> {
         let needs_rotation = match self.secret_set_at {
             None => true,
             Some(ts) => now.saturating_duration_since(ts) >= COOKIE_SECRET_MAX_AGE,
         };
         if needs_rotation {
-            rng.fill_bytes(&mut self.secret);
+            rng.try_fill_bytes(&mut self.secret)?;
             self.secret_set_at = Some(now);
         }
-        &self.secret
+        Ok(&self.secret)
     }
 
     fn compute_cookie<C: Crypto>(
@@ -157,9 +162,9 @@ impl CookieGenerator {
         rng: &mut impl Random,
         src_addr: &[u8],
         now: Instant,
-    ) -> [u8; 16] {
-        let secret = *self.current_secret(rng, now);
-        crypto.blake2s_mac_128(&secret, &[src_addr])
+    ) -> Result<[u8; 16], RandomError> {
+        let secret = *self.current_secret(rng, now)?;
+        Ok(crypto.blake2s_mac_128(&secret, &[src_addr]))
     }
 
     /// Verifies `mac2` against the expected cookie for `src_addr`.
@@ -175,7 +180,9 @@ impl CookieGenerator {
         if self.secret_set_at.is_none() {
             return false;
         }
-        let cookie = self.compute_cookie(crypto, rng, src_addr, now);
+        let Ok(cookie) = self.compute_cookie(crypto, rng, src_addr, now) else {
+            return false;
+        };
         let expected = compute_mac2(crypto, &cookie, msg_without_mac2);
         ct_eq(&expected, mac2)
     }
@@ -191,10 +198,10 @@ impl CookieGenerator {
         src_addr: &[u8],
         now: Instant,
         out: &mut CookieReply,
-    ) {
-        let mut cookie = self.compute_cookie(crypto, rng, src_addr, now);
+    ) -> Result<(), RandomError> {
+        let mut cookie = self.compute_cookie(crypto, rng, src_addr, now)?;
         let mut nonce = [0u8; 24];
-        rng.fill_bytes(&mut nonce);
+        rng.try_fill_bytes(&mut nonce)?;
 
         let tag = crypto.xaead_encrypt_in_place(&self.cookie_key, &nonce, mac1, &mut cookie);
 
@@ -205,6 +212,7 @@ impl CookieGenerator {
         out.encrypted_cookie[..16].copy_from_slice(&cookie);
         out.encrypted_cookie[16..32].copy_from_slice(&tag);
         cookie.zeroize();
+        Ok(())
     }
 }
 
@@ -218,11 +226,20 @@ mod tests {
     struct TestRng(u64);
 
     impl Random for TestRng {
-        fn fill_bytes(&mut self, dest: &mut [u8]) {
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RandomError> {
             for byte in dest.iter_mut() {
                 self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 *byte = (self.0 >> 33) as u8;
             }
+            Ok(())
+        }
+    }
+
+    struct FailingRng;
+
+    impl Random for FailingRng {
+        fn try_fill_bytes(&mut self, _dest: &mut [u8]) -> Result<(), RandomError> {
+            Err(RandomError)
         }
     }
 
@@ -266,7 +283,7 @@ mod tests {
 
         let mut reply_buf = [0u8; COOKIE_REPLY_SIZE];
         let reply = CookieReply::from_bytes_mut(&mut reply_buf).unwrap();
-        generator.create_reply(&mut crypto, &mut rng, 42, &MAC1, SRC, now, reply);
+        generator.create_reply(&mut crypto, &mut rng, 42, &MAC1, SRC, now, reply).unwrap();
         assert_eq!(reply.msg_type, MSG_COOKIE_REPLY);
         assert_eq!(reply.reserved, [0; 3]);
         assert_eq!(reply.receiver_index.get(), 42);
@@ -324,7 +341,7 @@ mod tests {
 
         let mut reply_buf = [0u8; COOKIE_REPLY_SIZE];
         let reply = CookieReply::from_bytes_mut(&mut reply_buf).unwrap();
-        generator.create_reply(&mut crypto, &mut rng, 1, &MAC1, SRC, now, reply);
+        generator.create_reply(&mut crypto, &mut rng, 1, &MAC1, SRC, now, reply).unwrap();
 
         // Without a recorded MAC1 there is nothing to bind the cookie to.
         let mut state = CookieState::new();
@@ -355,5 +372,33 @@ mod tests {
             state.consume_reply(&mut crypto, &cookie_key, reply, now),
             Err(CryptoError::DecryptionFailed)
         );
+    }
+
+    #[test]
+    fn cookie_generation_fails_closed_when_rng_fails() {
+        let mut crypto = SoftwareCrypto;
+        let remote_public = crypto.public_key(&[0x22u8; 32]);
+        let now = Instant::from_secs(1_000);
+        let mut generator = CookieGenerator::new(&mut crypto, &remote_public);
+        let mut reply_buf = [0u8; COOKIE_REPLY_SIZE];
+        let reply = CookieReply::from_bytes_mut(&mut reply_buf).unwrap();
+
+        assert_eq!(
+            generator.create_reply(&mut crypto, &mut FailingRng, 42, &MAC1, SRC, now, reply),
+            Err(RandomError)
+        );
+
+        // Establish a secret, then force rotation at expiry with a failing source.
+        let mut rng = TestRng(7);
+        generator.create_reply(&mut crypto, &mut rng, 42, &MAC1, SRC, now, reply).unwrap();
+        let later = now.saturating_add(COOKIE_SECRET_MAX_AGE);
+        assert!(!generator.verify_mac2(
+            &mut crypto,
+            &mut FailingRng,
+            &[0x5Au8; 44],
+            &[0u8; 16],
+            SRC,
+            later,
+        ));
     }
 }

@@ -8,6 +8,7 @@ use crate::crypto::Crypto;
 use crate::crypto::CryptoError;
 use crate::crypto::PublicKey;
 use crate::crypto::Random;
+use crate::crypto::RandomError;
 use crate::crypto::SecretKey;
 use crate::crypto::kdf1;
 use crate::crypto::kdf2;
@@ -42,6 +43,7 @@ const ZERO_NONCE: [u8; 12] = [0u8; 12];
 pub enum HandshakeError {
     InvalidMac1,
     Crypto(CryptoError),
+    Random(RandomError),
     UnknownPeer,
     ReplayTimestamp,
     UnexpectedResponse,
@@ -50,6 +52,12 @@ pub enum HandshakeError {
 impl From<CryptoError> for HandshakeError {
     fn from(err: CryptoError) -> Self {
         Self::Crypto(err)
+    }
+}
+
+impl From<RandomError> for HandshakeError {
+    fn from(err: RandomError) -> Self {
+        Self::Random(err)
     }
 }
 
@@ -121,7 +129,7 @@ pub fn create_initiation<C: Crypto>(
     let mut h = crypto.blake2s_256(&[&INITIAL_HASH, remote_public.as_bytes()]);
 
     let mut ephemeral_private = [0u8; 32];
-    rng.fill_bytes(&mut ephemeral_private);
+    rng.try_fill_bytes(&mut ephemeral_private)?;
     let ephemeral_public = crypto.public_key(&ephemeral_private);
 
     c = kdf1(crypto, &c, &ephemeral_public);
@@ -268,7 +276,7 @@ pub fn create_response<C: Crypto>(
     let mut h = parsed.hash;
 
     let mut ephemeral_private = [0u8; 32];
-    rng.fill_bytes(&mut ephemeral_private);
+    rng.try_fill_bytes(&mut ephemeral_private)?;
     let ephemeral_public = crypto.public_key(&ephemeral_private);
 
     c = kdf1(crypto, &c, &ephemeral_public);
@@ -382,11 +390,20 @@ mod tests {
     struct StepRng(u8);
 
     impl Random for StepRng {
-        fn fill_bytes(&mut self, dest: &mut [u8]) {
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RandomError> {
             for byte in dest.iter_mut() {
                 *byte = self.0;
                 self.0 = self.0.wrapping_add(37);
             }
+            Ok(())
+        }
+    }
+
+    struct FailingRng;
+
+    impl Random for FailingRng {
+        fn try_fill_bytes(&mut self, _dest: &mut [u8]) -> Result<(), RandomError> {
+            Err(RandomError)
         }
     }
 
@@ -418,6 +435,76 @@ mod tests {
         assert_eq!(
             HandshakeError::from(CryptoError::InvalidKey),
             HandshakeError::Crypto(CryptoError::InvalidKey)
+        );
+        assert_eq!(HandshakeError::from(RandomError), HandshakeError::Random(RandomError));
+    }
+
+    #[test]
+    fn handshake_creation_fails_closed_when_rng_fails() {
+        let mut crypto = SoftwareCrypto;
+        let (private_a, public_a, private_b, public_b) = parties();
+        let dh_a = static_dh(&private_a, &public_b);
+        let mac1_a = mac1_key(&public_a);
+        let mac1_b = mac1_key(&public_b);
+        let now = Instant::from_secs(5);
+        let tai = Tai64n::from_unix(1_700_000_000, 42);
+
+        let mut init_buf = [0u8; HANDSHAKE_INIT_SIZE];
+        let init = HandshakeInitiation::from_bytes_mut(&mut init_buf).unwrap();
+        assert_eq!(
+            create_initiation(
+                &mut crypto,
+                &mut FailingRng,
+                &public_a,
+                &public_b,
+                &dh_a,
+                &mac1_b,
+                &mut CookieState::new(),
+                111,
+                tai,
+                now,
+                init,
+            )
+            .err(),
+            Some(HandshakeError::Random(RandomError))
+        );
+
+        // Build a valid parsed initiation, then fail response generation.
+        let mut init_buf = [0u8; HANDSHAKE_INIT_SIZE];
+        let init = HandshakeInitiation::from_bytes_mut(&mut init_buf).unwrap();
+        create_initiation(
+            &mut crypto,
+            &mut StepRng(3),
+            &public_a,
+            &public_b,
+            &dh_a,
+            &mac1_b,
+            &mut CookieState::new(),
+            111,
+            tai,
+            now,
+            init,
+        )
+        .unwrap();
+        let parsed =
+            begin_consume_initiation(&mut crypto, &private_b, &public_b, &mac1_b, init).unwrap();
+
+        let mut resp_buf = [0u8; HANDSHAKE_RESP_SIZE];
+        let resp = HandshakeResponse::from_bytes_mut(&mut resp_buf).unwrap();
+        assert_eq!(
+            create_response(
+                &mut crypto,
+                &mut FailingRng,
+                &parsed,
+                &SecretKey::ZERO,
+                &mac1_a,
+                &mut CookieState::new(),
+                222,
+                now,
+                resp,
+            )
+            .err(),
+            Some(HandshakeError::Random(RandomError))
         );
     }
 
@@ -640,7 +727,9 @@ mod tests {
         let mut reply_buf = [0u8; COOKIE_REPLY_SIZE];
         let reply = CookieReply::from_bytes_mut(&mut reply_buf).unwrap();
         let mut generator_b = CookieGenerator::new(&mut crypto, public_b.as_bytes());
-        generator_b.create_reply(&mut crypto, &mut rng, 1, &last_mac1, b"a-endpoint", now, reply);
+        generator_b
+            .create_reply(&mut crypto, &mut rng, 1, &last_mac1, b"a-endpoint", now, reply)
+            .unwrap();
 
         let cookie_key_a = derive_cookie_key(&mut crypto, public_b.as_bytes());
         let mut cookie_a = CookieState::new();
@@ -671,7 +760,9 @@ mod tests {
         let mut reply_buf = [0u8; COOKIE_REPLY_SIZE];
         let reply = CookieReply::from_bytes_mut(&mut reply_buf).unwrap();
         let mut generator_a = CookieGenerator::new(&mut crypto, public_a.as_bytes());
-        generator_a.create_reply(&mut crypto, &mut rng, 2, &last_mac1, b"b-endpoint", now, reply);
+        generator_a
+            .create_reply(&mut crypto, &mut rng, 2, &last_mac1, b"b-endpoint", now, reply)
+            .unwrap();
 
         let cookie_key_b = derive_cookie_key(&mut crypto, public_a.as_bytes());
         let mut cookie_b = CookieState::new();

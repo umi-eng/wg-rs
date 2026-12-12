@@ -35,6 +35,7 @@ use wg_proto::Peer;
 use wg_proto::PeerConfig;
 use wg_proto::PublicKey;
 use wg_proto::Random;
+use wg_proto::RandomError;
 use wg_proto::SecretKey;
 use wg_proto::SoftwareCrypto;
 use wg_proto::Tai64n;
@@ -43,25 +44,12 @@ use wg_smoltcp::IngestResult;
 use wg_smoltcp::WgDevice;
 use wg_smoltcp::to_smoltcp_instant;
 
-struct SimpleRng(u64);
+/// OS-backed CSPRNG for ephemeral keys, sender indices, and cookie secrets.
+struct OsRng;
 
-impl SimpleRng {
-    fn from_time() -> Self {
-        let nanos =
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
-        Self(nanos | 1)
-    }
-}
-
-impl Random for SimpleRng {
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        for chunk in dest.chunks_mut(8) {
-            self.0 ^= self.0 >> 12;
-            self.0 ^= self.0 << 25;
-            self.0 ^= self.0 >> 27;
-            let val = self.0.wrapping_mul(0x2545_f491_4f6c_dd1d).to_le_bytes();
-            chunk.copy_from_slice(&val[..chunk.len()]);
-        }
+impl Random for OsRng {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RandomError> {
+        getrandom::fill(dest).map_err(|_| RandomError)
     }
 }
 
@@ -105,7 +93,7 @@ struct Node {
     outer: UdpSocket,
     peer_endpoint: Option<SocketAddr>,
     epoch: StdInstant,
-    rng: SimpleRng,
+    rng: OsRng,
 }
 
 impl Node {
@@ -156,16 +144,7 @@ impl Node {
         let outer = UdpSocket::bind(listen_addr).expect("bind outer UDP socket");
         outer.set_nonblocking(true).unwrap();
 
-        Self {
-            device,
-            iface,
-            sockets,
-            udp_handle,
-            outer,
-            peer_endpoint,
-            epoch,
-            rng: SimpleRng::from_time(),
-        }
+        Self { device, iface, sockets, udp_handle, outer, peer_endpoint, epoch, rng: OsRng }
     }
 
     fn now(&self) -> WgInstant {
