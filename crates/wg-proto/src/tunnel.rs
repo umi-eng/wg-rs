@@ -292,7 +292,8 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
     /// Encrypts an outbound IP packet in place.
     ///
     /// The caller must place the inner IP packet at `buf[TRANSPORT_HEADER_SIZE..TRANSPORT_HEADER_SIZE + ip_len]`
-    /// and ensure `buf.len() >= transport_packet_len(ip_len)`.
+    /// and ensure `buf.len() >= transport_packet_len(ip_len)`. Only the packet's IP total length is
+    /// encrypted; bytes past it within `ip_len` are ignored.
     pub fn encapsulate_in_place(
         &mut self,
         buf: &mut [u8],
@@ -305,7 +306,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         }
         let info = parse_inner_ip(&buf[TRANSPORT_HEADER_SIZE..end])?;
         let peer_idx = self.route_peer(info.dst).ok_or(TunnelError::NoRoute)?;
-        self.encapsulate_for_peer_in_place(peer_idx, buf, ip_len, now)
+        self.encapsulate_for_peer_in_place(peer_idx, buf, info.total_len, now)
     }
 
     /// Convenience wrapper that copies `ip_packet` into `out` and encrypts it.
@@ -922,6 +923,49 @@ mod tests {
 
         // B received authenticated data, so it owes a passive keepalive.
         assert_eq!(tun_b.next_deadline(), Some(t(10).saturating_add(KEEPALIVE_TIMEOUT)));
+    }
+
+    #[test]
+    fn encapsulation_ignores_bytes_past_the_ip_total_length() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let mut allowed_a = all_ips();
+        let mut allowed_b = all_ips();
+        let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut rng_a = StepRng(50);
+        let mut rng_b = StepRng(51);
+        complete_handshake(&mut tun_a, &mut tun_b, &mut rng_a, &mut rng_b, t(10), tai(1, 0));
+
+        // The IP total length is 20, but the caller claims 40 bytes, leaving stale data behind it.
+        let mut buf = [0xAAu8; 128];
+        let ip_len =
+            write_ipv4(&mut buf[TRANSPORT_HEADER_SIZE..], [10, 0, 0, 1], [10, 0, 0, 2], b"");
+        assert_eq!(ip_len, 20);
+        let mut ip = [0u8; 20];
+        ip.copy_from_slice(&buf[TRANSPORT_HEADER_SIZE..TRANSPORT_HEADER_SIZE + ip_len]);
+
+        let EncapResult::SendPacket { len, .. } =
+            tun_a.encapsulate_in_place(&mut buf, 40, t(10)).unwrap()
+        else {
+            panic!("expected an encrypted packet");
+        };
+        assert_eq!(len, transport_packet_len(ip_len));
+
+        let mut reply = [0u8; HANDSHAKE_RESP_SIZE];
+        let DecapResult::InnerPacket { offset, len: out_len, .. } = tun_b
+            .decapsulate_in_place(&mut buf[..len], b"a", t(10), &mut rng_b, &mut reply)
+            .unwrap()
+        else {
+            panic!("expected an inner packet");
+        };
+        assert_eq!(out_len, ip_len);
+        assert_eq!(&buf[offset..offset + out_len], ip.as_slice());
     }
 
     #[test]
