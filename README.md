@@ -2,6 +2,75 @@
 
 `no_std`, zero-copy WireGuard wire protocol implementation in Rust for embedded devices, designed for integration with `smoltcp` and `xarxa`.
 
+## Quick Start
+
+`Tunnel` is a sans-I/O protocol engine: you move UDP payloads in and out, and it
+handles the handshake, encryption, routing, and timers. `SoftwareCrypto` is used
+here; swap in any `Crypto` implementation for hardware offload. `rng` is any
+`Random` implementation backed by a CSPRNG.
+
+```rust
+use core::net::Ipv4Addr;
+use wg_proto::{
+    AllowedIp, DecapResult, EncapResult, HANDSHAKE_INIT_SIZE, HANDSHAKE_RESP_SIZE,
+    ManagedSlice, Peer, PeerConfig, PublicKey, SecretKey, SoftwareCrypto, Tai64n, Tunnel,
+    transport_packet_len,
+};
+
+let mut crypto = SoftwareCrypto;
+let local_secret = SecretKey::from(local_private_bytes);
+let mut allowed_ips = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
+let peer = Peer::new(
+    &mut crypto,
+    &local_secret,
+    PeerConfig {
+        public_key: PublicKey(peer_public_bytes),
+        preshared_key: None,
+        allowed_ips: ManagedSlice::Borrowed(&mut allowed_ips),
+        persistent_keepalive: None,
+    },
+)?;
+let mut peers = [peer];
+let mut tunnel = Tunnel::new(crypto, local_secret, ManagedSlice::Borrowed(&mut peers));
+
+// Handshake: send an initiation, then feed the response back in.
+let mut initiation = [0u8; HANDSHAKE_INIT_SIZE];
+tunnel.initiate_handshake(0, now, Tai64n::from_unix(secs, nanos), &mut rng, &mut initiation)?;
+// ... send `initiation` over UDP and receive `response` ...
+let mut reply = [0u8; HANDSHAKE_RESP_SIZE];
+if let DecapResult::SendReply { len, .. } =
+    tunnel.decapsulate_in_place(&mut response, src_addr, now, &mut rng, &mut reply)?
+{
+    // send reply[..len] back to the peer
+}
+
+// Encrypt an outbound IP packet (16 B header + padding + 16 B tag).
+let mut buf = [0u8; 1500];
+assert!(buf.len() >= transport_packet_len(ip_packet.len()));
+match tunnel.encapsulate(&ip_packet, &mut buf, now)? {
+    EncapResult::SendPacket { len, .. } => { /* send buf[..len] */ }
+    EncapResult::NeedsHandshake { .. } => { /* initiate a handshake first */ }
+}
+
+// Decrypt an inbound UDP payload in place.
+match tunnel.decapsulate_in_place(&mut udp_payload, src_addr, now, &mut rng, &mut reply)? {
+    DecapResult::InnerPacket { offset, len, .. } => {
+        // deliver udp_payload[offset..offset + len] to the inner stack
+    }
+    DecapResult::SendReply { len, .. } => { /* send reply[..len] */ }
+    _ => {}
+}
+
+// Drive protocol timers (rekey, keepalive, dead-peer detection).
+if let Some(event) = tunnel.poll_timers(now) {
+    // handle event.action for event.peer_idx
+}
+```
+
+`src_addr` is an opaque encoding of the remote UDP endpoint (IP + port) used
+for cookie MAC2. See [`docs/integration.md`](docs/integration.md) for the full
+buffer-layout and event-loop details.
+
 ## Workspace Layout
 
 - `crates/wg-proto`: Core `#![no_std]`, `#![forbid(unsafe_code)]` WireGuard protocol implementation:
