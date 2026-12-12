@@ -197,7 +197,16 @@ pub fn begin_consume_initiation<C: Crypto>(
     if !verify_mac1(crypto, local_mac1_key, msg.mac1_input(), &msg.mac1) {
         return Err(HandshakeError::InvalidMac1);
     }
+    begin_consume_initiation_unchecked(crypto, local_private, local_public, msg)
+}
 
+/// Like [`begin_consume_initiation`], but assumes MAC1 was already verified.
+pub(crate) fn begin_consume_initiation_unchecked<C: Crypto>(
+    crypto: &mut C,
+    local_private: &SecretKey,
+    local_public: &PublicKey,
+    msg: &HandshakeInitiation,
+) -> Result<ParsedInitiation, HandshakeError> {
     let mut c = Zeroizing::new(INITIAL_CHAIN_KEY);
     let mut h = Zeroizing::new(crypto.blake2s_256(&[&INITIAL_HASH, local_public.as_bytes()]));
 
@@ -330,6 +339,17 @@ pub fn consume_response<C: Crypto>(
     if !verify_mac1(crypto, local_mac1_key, msg.mac1_input(), &msg.mac1) {
         return Err(HandshakeError::InvalidMac1);
     }
+    consume_response_unchecked(crypto, local_private, preshared_key, pending, msg)
+}
+
+/// Like [`consume_response`], but assumes MAC1 was already verified.
+pub(crate) fn consume_response_unchecked<C: Crypto>(
+    crypto: &mut C,
+    local_private: &SecretKey,
+    preshared_key: &SecretKey,
+    pending: &PendingInitiation,
+    msg: &HandshakeResponse,
+) -> Result<TransportKeys, HandshakeError> {
     if msg.receiver_index.get() != pending.local_index {
         return Err(HandshakeError::UnexpectedResponse);
     }
