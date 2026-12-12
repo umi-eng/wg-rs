@@ -73,6 +73,7 @@ pub struct WgDevice<
     rx_ready: Option<(usize, usize)>,
     tx_buf: [u8; BUF_SIZE],
     tx_ready: Option<(usize, usize)>,
+    tx_error: Option<TunnelError>,
     handshake_needed: Option<usize>,
 }
 
@@ -96,6 +97,7 @@ impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
             rx_ready: None,
             tx_buf: [0u8; BUF_SIZE],
             tx_ready: None,
+            tx_error: None,
             handshake_needed: None,
         }
     }
@@ -110,6 +112,9 @@ impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
 
     /// Returns a mutable reference to the RX staging buffer so the outer UDP socket
     /// can receive directly into it for zero-copy decryption via [`Self::ingest_rx_buf`].
+    ///
+    /// Do not write here while [`Self::has_rx_packet`] is `true`; it would overwrite
+    /// the packet staged for `smoltcp`.
     pub fn rx_buf_mut(&mut self) -> &mut [u8] {
         &mut self.rx_buf
     }
@@ -120,6 +125,9 @@ impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
     }
 
     /// Processes `len` bytes already written into [`Self::rx_buf_mut`].
+    ///
+    /// Returns [`TunnelError::RxBufferFull`] if a decrypted packet is still staged;
+    /// let `smoltcp` consume it before ingesting another datagram.
     pub fn ingest_rx_buf(
         &mut self,
         len: usize,
@@ -130,6 +138,9 @@ impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
     ) -> Result<IngestResult, TunnelError> {
         if len > BUF_SIZE {
             return Err(TunnelError::BufferTooSmall);
+        }
+        if self.rx_ready.is_some() {
+            return Err(TunnelError::RxBufferFull);
         }
         match self.tunnel.decapsulate_in_place(
             &mut self.rx_buf[..len],
@@ -162,14 +173,25 @@ impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
         if datagram.len() > BUF_SIZE {
             return Err(TunnelError::BufferTooSmall);
         }
+        if self.rx_ready.is_some() {
+            return Err(TunnelError::RxBufferFull);
+        }
         self.rx_buf[..datagram.len()].copy_from_slice(datagram);
         self.ingest_rx_buf(datagram.len(), src_addr, now, rng, reply_buf)
     }
 
     /// Takes an encrypted outbound WireGuard packet produced by `smoltcp`, if any.
+    ///
+    /// Call this after every `smoltcp` poll. A reply generated while a packet is
+    /// still staged replaces it, so an undrained packet can be lost.
     pub fn take_tx(&mut self) -> Option<(usize, &[u8])> {
         let (peer_idx, len) = self.tx_ready.take()?;
         Some((peer_idx, &self.tx_buf[..len]))
+    }
+
+    /// Takes the last error from staging an outbound packet, if any.
+    pub fn take_tx_error(&mut self) -> Option<TunnelError> {
+        self.tx_error.take()
     }
 
     /// Returns a peer index that needs a handshake initiated due to an outbound packet.
@@ -233,6 +255,7 @@ pub struct WgTxToken<'a, 't, C: Crypto, const BUF_SIZE: usize, const REPLAY_WORD
     tunnel: &'a mut Tunnel<'t, C, REPLAY_WORDS>,
     tx_buf: &'a mut [u8; BUF_SIZE],
     tx_ready: &'a mut Option<(usize, usize)>,
+    tx_error: &'a mut Option<TunnelError>,
     handshake_needed: &'a mut Option<usize>,
     now: WgInstant,
 }
@@ -260,7 +283,10 @@ impl<C: Crypto, const BUF_SIZE: usize, const REPLAY_WORDS: usize> TxToken
                 self.tx_buf[start..end].zeroize();
                 *self.handshake_needed = Some(peer_idx);
             }
-            Err(_) => self.tx_buf[start..end].zeroize(),
+            Err(e) => {
+                self.tx_buf[start..end].zeroize();
+                *self.tx_error = Some(e);
+            }
         }
 
         res
@@ -283,15 +309,15 @@ impl<'t, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
         &mut self,
         timestamp: SmolInstant,
     ) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
-        if self.tx_ready.is_some() {
-            return None;
-        }
+        // Deliver ingress even while a TX packet is staged: gating this on
+        // `tx_ready` lets an undrained packet stall the interface indefinitely.
         let (offset, len) = self.rx_ready.take()?;
         let rx = WgRxToken { buf: &mut self.rx_buf[offset..offset + len] };
         let tx = WgTxToken {
             tunnel: &mut self.tunnel,
             tx_buf: &mut self.tx_buf,
             tx_ready: &mut self.tx_ready,
+            tx_error: &mut self.tx_error,
             handshake_needed: &mut self.handshake_needed,
             now: from_smoltcp_instant(timestamp),
         };
@@ -306,6 +332,7 @@ impl<'t, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
             tunnel: &mut self.tunnel,
             tx_buf: &mut self.tx_buf,
             tx_ready: &mut self.tx_ready,
+            tx_error: &mut self.tx_error,
             handshake_needed: &mut self.handshake_needed,
             now: from_smoltcp_instant(timestamp),
         })
@@ -322,10 +349,22 @@ impl<'t, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wg_proto::HANDSHAKE_RESP_SIZE;
     use wg_proto::ManagedSlice;
     use wg_proto::Peer;
+    use wg_proto::RandomError;
     use wg_proto::SecretKey;
     use wg_proto::SoftwareCrypto;
+    use wg_proto::routing::RoutingError;
+
+    struct TestRng;
+
+    impl Random for TestRng {
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RandomError> {
+            dest.fill(0x42);
+            Ok(())
+        }
+    }
 
     fn device<'a>(peers: &'a mut [Peer<'a, 4>]) -> WgDevice<'a, SoftwareCrypto, 1420, 1488, 4> {
         let tunnel =
@@ -354,5 +393,53 @@ mod tests {
             buf.len()
         });
         assert_eq!(seen, 100);
+    }
+
+    #[test]
+    fn ingest_rejects_a_second_packet_while_one_is_staged() {
+        let mut peers: [Peer<'_, 4>; 0] = [];
+        let mut dev = device(&mut peers);
+        dev.rx_ready = Some((0, 4));
+        dev.rx_buf[..4].copy_from_slice(&[1, 2, 3, 4]);
+
+        let mut reply = [0u8; HANDSHAKE_RESP_SIZE];
+        let now = WgInstant::from_millis(0);
+        assert_eq!(
+            dev.ingest_udp(&[9; 4], b"a", now, &mut TestRng, &mut reply),
+            Err(TunnelError::RxBufferFull)
+        );
+        assert_eq!(
+            dev.ingest_rx_buf(4, b"a", now, &mut TestRng, &mut reply),
+            Err(TunnelError::RxBufferFull)
+        );
+        // The staged packet must not be overwritten.
+        assert_eq!(&dev.rx_buf[..4], &[1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn receive_delivers_ingress_while_tx_is_staged() {
+        let mut peers: [Peer<'_, 4>; 0] = [];
+        let mut dev = device(&mut peers);
+        dev.rx_ready = Some((0, 4));
+        dev.tx_ready = Some((0, 32));
+
+        assert!(dev.receive(SmolInstant::from_millis(0)).is_some());
+    }
+
+    #[test]
+    fn tx_token_records_staging_errors() {
+        let mut peers: [Peer<'_, 4>; 0] = [];
+        let mut dev = device(&mut peers);
+        let token = dev.transmit(SmolInstant::from_millis(0)).unwrap();
+
+        token.consume(20, |buf| buf.fill(0xff));
+
+        assert_eq!(
+            dev.take_tx_error(),
+            Some(TunnelError::Routing(RoutingError::UnknownIpVersion(15)))
+        );
+        assert!(
+            dev.tx_buf[TRANSPORT_HEADER_SIZE..TRANSPORT_HEADER_SIZE + 20].iter().all(|&b| b == 0)
+        );
     }
 }

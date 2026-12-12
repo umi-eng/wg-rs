@@ -54,6 +54,7 @@ pub enum TunnelError {
     DisallowedSourceIp,
     UnknownSession,
     BufferTooSmall,
+    RxBufferFull,
     Wire(WireError),
     Routing(RoutingError),
     Handshake(HandshakeError),
