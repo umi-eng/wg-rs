@@ -34,6 +34,47 @@ jobs:
       - name: Check formatting
         run: cargo +nightly-2026-11-02 fmt --all --check
 
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test workspace
+        run: cargo test --workspace --all-features --locked
+
+  interop-wireguard-go:
+    name: interop (wireguard-go)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: crates/wg-interop/wireguard-go/go.mod
+          cache-dependency-path: crates/wg-interop/wireguard-go/go.sum
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Vet wireguard-go harness
+        working-directory: crates/wg-interop/wireguard-go
+        run: go vet ./...
+
+      - name: Build wireguard-go harness
+        working-directory: crates/wg-interop/wireguard-go
+        env:
+          CGO_ENABLED: "0"
+        run: go build -o "${{ runner.temp }}/wg-go-harness" .
+
+      - name: Run wireguard-go interop tests
+        env:
+          WG_GO_HARNESS: ${{ runner.temp }}/wg-go-harness
+        run: cargo test -p wg-interop --test interop_wireguard_go --locked
+
   clippy:
     name: clippy (${{ matrix.rust }})
     runs-on: ubuntu-latest
