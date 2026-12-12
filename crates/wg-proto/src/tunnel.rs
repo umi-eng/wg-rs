@@ -1719,9 +1719,9 @@ mod tests {
             DecapResult::SendReply { peer_idx: Some(0), len: TRANSPORT_OVERHEAD }
         );
 
-        // The unconfirmed responder session must survive as `previous`.
-        assert!(tun_a.peers()[0].previous.is_some());
-        assert!(tun_b.peers()[0].previous.is_some());
+        // The unconfirmed responder session must survive in `next` until confirmed.
+        assert!(tun_a.peers()[0].next.is_some());
+        assert!(tun_b.peers()[0].next.is_some());
 
         let mut unused = [0u8; HANDSHAKE_RESP_SIZE];
         assert_eq!(
@@ -1748,6 +1748,10 @@ mod tests {
                 .unwrap(),
             DecapResult::Keepalive { peer_idx: 0 }
         );
+
+        // Confirmation promotes the responder session and retires the initiator session.
+        assert!(tun_a.peers()[0].previous.is_some());
+        assert!(tun_b.peers()[0].previous.is_some());
 
         // Traffic flows in both directions on the two surviving sessions.
         let mut ip_buf = [0u8; 64];
