@@ -15,6 +15,7 @@ use wg_proto::Peer;
 use wg_proto::PeerConfig;
 use wg_proto::PublicKey;
 use wg_proto::Random;
+use wg_proto::RandomError;
 use wg_proto::SecretKey;
 use wg_proto::SoftwareCrypto;
 use wg_proto::TRANSPORT_HEADER_SIZE;
@@ -29,11 +30,12 @@ use wg_proto::transport_packet_len;
 struct DeterministicRng(u64);
 
 impl Random for DeterministicRng {
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RandomError> {
         for b in dest.iter_mut() {
             self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
             *b = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }
 

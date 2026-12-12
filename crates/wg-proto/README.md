@@ -32,6 +32,9 @@ let mut tunnel = Tunnel::new(SoftwareCrypto, private, peers);
 
 The surrounding stack drives it:
 
+- **Randomness:** the `Random` implementation must be a CSPRNG; it supplies
+  ephemeral X25519 keys, sender indices, and cookie secrets. `try_fill_bytes`
+  reports source failures so callers can fail closed.
 - **Outbound:** place the inner IP packet at `buf[TRANSPORT_HEADER_SIZE..]` and
   call `encapsulate_in_place`; `EncapResult::NeedsHandshake` means the peer has
   no live session yet.

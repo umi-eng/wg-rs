@@ -12,6 +12,7 @@ use wg_proto::HANDSHAKE_INIT_SIZE;
 use wg_proto::HANDSHAKE_RESP_SIZE;
 use wg_proto::Instant;
 use wg_proto::Random;
+use wg_proto::RandomError;
 use wg_proto::SoftwareCrypto;
 use wg_proto::Tai64n;
 use wg_proto::Tunnel;
@@ -27,7 +28,7 @@ impl TestRng {
 }
 
 impl Random for TestRng {
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RandomError> {
         for chunk in dest.chunks_mut(8) {
             self.0 ^= self.0 >> 12;
             self.0 ^= self.0 << 25;
@@ -35,6 +36,7 @@ impl Random for TestRng {
             let val = self.0.wrapping_mul(0x2545_f491_4f6c_dd1d).to_le_bytes();
             chunk.copy_from_slice(&val[..chunk.len()]);
         }
+        Ok(())
     }
 }
 

@@ -16,11 +16,11 @@ use embassy_net::{
 };
 use embassy_rp::{
     bind_interrupts,
-    clocks::RoscRng,
     dma::{Channel as DmaChannel, InterruptHandler as DmaInterruptHandler},
     gpio::{Level, Output},
-    peripherals::{DMA_CH0, PIO0},
+    peripherals::{DMA_CH0, PIO0, TRNG},
     pio::{InterruptHandler as PioInterruptHandler, Pio},
+    trng::{Config as TrngConfig, InterruptHandler as TrngInterruptHandler, Trng},
 };
 use embassy_time::{Duration as EmbassyDuration, Instant as EmbassyInstant, Timer};
 use smoltcp::{
@@ -34,7 +34,7 @@ use smoltcp::{
 use static_cell::StaticCell;
 use wg_proto::{
     AllowedIp, HANDSHAKE_INIT_SIZE, HANDSHAKE_RESP_SIZE, Instant as WgInstant, ManagedSlice, Peer,
-    PeerConfig, PublicKey, Random, SecretKey, SoftwareCrypto, Tai64n, Tunnel,
+    PeerConfig, PublicKey, Random, RandomError, SecretKey, SoftwareCrypto, Tai64n, Tunnel,
 };
 use wg_smoltcp::{IngestResult, WgDevice, to_smoltcp_instant};
 #[cfg(feature = "bench")]
@@ -54,13 +54,16 @@ pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => PioInterruptHandler<PIO0>;
     DMA_IRQ_0 => DmaInterruptHandler<DMA_CH0>;
+    TRNG_IRQ => TrngInterruptHandler<TRNG>;
 });
 
-struct HardwareRng(RoscRng);
+/// RP2350 TRNG-backed randomness source.
+struct HardwareRng<'d>(Trng<'d, TRNG>);
 
-impl Random for HardwareRng {
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        self.0.fill_bytes(dest);
+impl Random for HardwareRng<'_> {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RandomError> {
+        self.0.blocking_fill_bytes(dest);
+        Ok(())
     }
 }
 
@@ -177,8 +180,10 @@ async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     info!("pico2w-embassy WireGuard + smoltcp starting");
 
+    let mut rng = HardwareRng(Trng::new(p.TRNG, Irqs, TrngConfig::default()));
+
     #[cfg(feature = "bench")]
-    bench::run();
+    bench::run(&mut rng);
 
     static FW: cyw43::Aligned<cyw43::A4, [u8; cyw43_firmware::CYW43_43439A0.len()]> =
         cyw43::Aligned(*cyw43_firmware::CYW43_43439A0);
@@ -211,7 +216,6 @@ async fn main(spawner: Spawner) {
         .set_power_management(cyw43::PowerManagementMode::None)
         .await;
 
-    let mut rng = HardwareRng(RoscRng);
     let mut seed_bytes = [0u8; 8];
     rng.fill_bytes(&mut seed_bytes);
     let seed = u64::from_le_bytes(seed_bytes);

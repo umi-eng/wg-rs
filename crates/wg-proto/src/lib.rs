@@ -19,6 +19,7 @@ pub use crypto::Crypto;
 pub use crypto::CryptoError;
 pub use crypto::PublicKey;
 pub use crypto::Random;
+pub use crypto::RandomError;
 pub use crypto::SecretKey;
 #[cfg(feature = "software-crypto")]
 pub use crypto::SoftwareCrypto;

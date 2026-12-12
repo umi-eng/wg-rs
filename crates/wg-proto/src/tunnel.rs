@@ -7,6 +7,7 @@ use crate::crypto::Crypto;
 use crate::crypto::CryptoError;
 use crate::crypto::PublicKey;
 use crate::crypto::Random;
+use crate::crypto::RandomError;
 use crate::crypto::SecretKey;
 use crate::noise::HandshakeError;
 use crate::noise::begin_consume_initiation;
@@ -51,6 +52,7 @@ pub enum TunnelError {
     Handshake(HandshakeError),
     Session(SessionError),
     Crypto(CryptoError),
+    Random(RandomError),
 }
 
 impl From<WireError> for TunnelError {
@@ -80,6 +82,12 @@ impl From<SessionError> for TunnelError {
 impl From<CryptoError> for TunnelError {
     fn from(e: CryptoError) -> Self {
         Self::Crypto(e)
+    }
+}
+
+impl From<RandomError> for TunnelError {
+    fn from(e: RandomError) -> Self {
+        Self::Random(e)
     }
 }
 
@@ -177,13 +185,13 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         best.map(|(idx, _)| idx)
     }
 
-    fn alloc_index(&self, rng: &mut impl Random) -> u32 {
+    fn alloc_index(&self, rng: &mut impl Random) -> Result<u32, RandomError> {
         let mut bytes = [0u8; 4];
         for _ in 0..16 {
-            rng.fill_bytes(&mut bytes);
+            rng.try_fill_bytes(&mut bytes)?;
             let idx = u32::from_le_bytes(bytes);
             if idx != 0 && !self.peers.iter().any(|p| p.owns_index(idx)) {
-                return idx;
+                return Ok(idx);
             }
         }
         // Fallback linear probe if RNG returned colliding values.
@@ -191,7 +199,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         while self.peers.iter().any(|p| p.owns_index(idx)) {
             idx = idx.wrapping_add(1).max(1);
         }
-        idx
+        Ok(idx)
     }
 
     /// Writes a 148-byte Handshake Initiation for `peer_idx` into `out`.
@@ -206,7 +214,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         if peer_idx >= self.peers.len() {
             return Err(TunnelError::InvalidPeerIndex);
         }
-        let local_index = self.alloc_index(rng);
+        let local_index = self.alloc_index(rng)?;
         let msg = HandshakeInitiation::from_bytes_mut(out)?;
         let peer = &mut self.peers[peer_idx];
 
@@ -365,7 +373,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
                 src_addr,
                 now,
                 reply,
-            );
+            )?;
             return Ok(DecapResult::SendReply { peer_idx: None, len: COOKIE_REPLY_SIZE });
         }
 
@@ -383,7 +391,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             .position(|p| p.public_key == parsed.remote_static)
             .ok_or(TunnelError::Handshake(HandshakeError::UnknownPeer))?;
 
-        let local_index = self.alloc_index(rng);
+        let local_index = self.alloc_index(rng)?;
         let peer = &mut self.peers[peer_idx];
 
         let ts = finish_consume_initiation(
@@ -455,7 +463,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
                 src_addr,
                 now,
                 reply,
-            );
+            )?;
             return Ok(DecapResult::SendReply { peer_idx: None, len: COOKIE_REPLY_SIZE });
         }
 
@@ -626,11 +634,12 @@ mod tests {
     struct StepRng(u64);
 
     impl Random for StepRng {
-        fn fill_bytes(&mut self, dest: &mut [u8]) {
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RandomError> {
             for byte in dest.iter_mut() {
                 self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 *byte = (self.0 >> 33) as u8;
             }
+            Ok(())
         }
     }
 
@@ -638,10 +647,19 @@ mod tests {
     struct FixedIndexRng;
 
     impl Random for FixedIndexRng {
-        fn fill_bytes(&mut self, dest: &mut [u8]) {
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RandomError> {
             for (i, byte) in dest.iter_mut().enumerate() {
                 *byte = if i % 4 == 0 { 1 } else { 0 };
             }
+            Ok(())
+        }
+    }
+
+    struct FailingRng;
+
+    impl Random for FailingRng {
+        fn try_fill_bytes(&mut self, _dest: &mut [u8]) -> Result<(), RandomError> {
+            Err(RandomError)
         }
     }
 
@@ -827,6 +845,39 @@ mod tests {
 
         // B received authenticated data, so it owes a passive keepalive.
         assert_eq!(tun_b.next_deadline(), Some(t(10).saturating_add(KEEPALIVE_TIMEOUT)));
+    }
+
+    #[test]
+    fn rng_failure_aborts_handshake_processing() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let mut allowed_a = all_ips();
+        let mut allowed_b = all_ips();
+        let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut rng_a = StepRng(30);
+        let now = t(10);
+
+        // Sender index and ephemeral key both require randomness.
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+        assert_eq!(
+            tun_a.initiate_handshake(0, now, tai(1, 0), &mut FailingRng, &mut init),
+            Err(TunnelError::Random(RandomError))
+        );
+
+        // A valid initiation under load cannot be answered without randomness.
+        tun_a.initiate_handshake(0, now, tai(1, 0), &mut rng_a, &mut init).unwrap();
+        tun_b.set_under_load(true);
+        let mut reply = [0u8; HANDSHAKE_RESP_SIZE];
+        assert_eq!(
+            tun_b.decapsulate_in_place(&mut init, b"a", now, &mut FailingRng, &mut reply),
+            Err(TunnelError::Random(RandomError))
+        );
     }
 
     #[test]

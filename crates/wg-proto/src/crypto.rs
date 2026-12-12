@@ -63,9 +63,28 @@ impl From<[u8; 32]> for PublicKey {
     }
 }
 
-/// Randomness source for ephemeral keys, sender indices, cookie secrets, and nonces.
+/// Error returned when a [`Random`] source cannot produce output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RandomError;
+
+/// Cryptographically secure randomness source.
+///
+/// WireGuard derives ephemeral X25519 keys, sender indices, cookie secrets,
+/// and cookie nonces from this output. Implementations MUST use a CSPRNG;
+/// predictable bytes break handshake confidentiality and authentication.
 pub trait Random {
-    fn fill_bytes(&mut self, dest: &mut [u8]);
+    /// Fills `dest` with cryptographically secure random bytes.
+    ///
+    /// Returns an error if the source cannot produce randomness. Callers must
+    /// not substitute predictable output.
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RandomError>;
+
+    /// Fills `dest`, panicking if the source fails.
+    ///
+    /// Convenience for tests and examples; prefer [`Random::try_fill_bytes`].
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        self.try_fill_bytes(dest).expect("randomness source failed");
+    }
 }
 
 /// WireGuard cryptographic primitives.
@@ -468,5 +487,25 @@ mod tests {
             crypto.xaead_decrypt_in_place(&key, &nonce, b"bad", &mut buf, &tag),
             Err(CryptoError::DecryptionFailed)
         );
+    }
+
+    struct FailingRng;
+
+    impl Random for FailingRng {
+        fn try_fill_bytes(&mut self, _dest: &mut [u8]) -> Result<(), RandomError> {
+            Err(RandomError)
+        }
+    }
+
+    #[test]
+    fn random_try_fill_bytes_reports_failure() {
+        let mut buf = [0u8; 4];
+        assert_eq!(FailingRng.try_fill_bytes(&mut buf), Err(RandomError));
+    }
+
+    #[test]
+    #[should_panic(expected = "randomness source failed")]
+    fn random_fill_bytes_panics_on_failure() {
+        FailingRng.fill_bytes(&mut [0u8; 4]);
     }
 }
