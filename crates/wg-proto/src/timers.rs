@@ -48,6 +48,11 @@ impl PeerTimers {
         }
     }
 
+    /// Clears all runtime timer state, preserving the configured keepalive interval.
+    pub fn reset(&mut self) {
+        *self = Self::new(self.persistent_keepalive);
+    }
+
     pub fn on_handshake_initiated(&mut self, now: Instant) {
         self.last_handshake_sent = Some(now);
         if self.handshake_attempts_started.is_none() {
@@ -172,6 +177,8 @@ impl PeerTimers {
     }
 
     /// Returns the earliest timestamp at which [`Self::poll`] may produce an action.
+    ///
+    /// Actions that are already due are reported as `Instant(0)`.
     pub fn next_deadline(
         &self,
         current_session_created: Option<Instant>,
@@ -184,12 +191,15 @@ impl PeerTimers {
                 _ => t,
             });
         };
+        let due_now = Instant(0);
 
         if let Some(started) = self.handshake_attempts_started {
             consider(started.saturating_add(REKEY_ATTEMPT_TIME));
         }
         if let Some(last_hs) = self.last_handshake_sent {
             consider(last_hs.saturating_add(REKEY_TIMEOUT));
+        } else if self.rekey_requested {
+            consider(due_now);
         }
         if let Some(created) = current_session_created {
             consider(created.saturating_add(Duration(REJECT_AFTER_TIME.0 * 3)));
@@ -209,7 +219,13 @@ impl PeerTimers {
                 {
                     consider(sent.saturating_add(interval));
                 }
+            } else if self.persistent_keepalive.is_some_and(|interval| interval.0 > 0) {
+                consider(due_now);
             }
+        } else if self.persistent_keepalive.is_some_and(|interval| interval.0 > 0)
+            && self.last_handshake_sent.is_none()
+        {
+            consider(due_now);
         }
         earliest
     }
@@ -462,6 +478,26 @@ mod tests {
     }
 
     #[test]
+    fn reset_clears_runtime_state_and_keeps_the_keepalive_interval() {
+        let mut timers = PeerTimers::new(Some(PERSISTENT));
+        timers.on_handshake_initiated(t(0));
+        timers.on_data_sent(t(1), false);
+        timers.on_data_received(t(2), false);
+        timers.request_rekey();
+
+        timers.reset();
+
+        assert_eq!(timers.persistent_keepalive, Some(PERSISTENT));
+        assert_eq!(timers.last_sent_data, None);
+        assert_eq!(timers.last_received_data, None);
+        assert_eq!(timers.last_handshake_sent, None);
+        assert_eq!(timers.handshake_attempts_started, None);
+        assert!(!timers.need_passive_keepalive);
+        assert_eq!(timers.passive_keepalive_deadline, None);
+        assert!(!timers.rekey_requested);
+    }
+
+    #[test]
     fn next_deadline_tracks_the_earliest_timer() {
         let idle = PeerTimers::new(None);
         assert_eq!(idle.next_deadline(None, false), None);
@@ -501,5 +537,20 @@ mod tests {
             passive.next_deadline(Some(t(10)), false),
             Some(after(t(20), KEEPALIVE_TIMEOUT))
         );
+
+        // A requested rekey is due immediately.
+        let mut rekey = PeerTimers::new(None);
+        rekey.request_rekey();
+        assert_eq!(rekey.next_deadline(None, false), Some(Instant(0)));
+
+        // Persistent keepalive is due immediately until something is sent.
+        let unsent = PeerTimers::new(Some(PERSISTENT));
+        assert_eq!(unsent.next_deadline(Some(t(10)), false), Some(Instant(0)));
+        assert_eq!(unsent.next_deadline(None, false), Some(Instant(0)));
+
+        // A handshake in flight suppresses the no-session keepalive deadline.
+        let mut handshaking = PeerTimers::new(Some(PERSISTENT));
+        handshaking.on_handshake_initiated(t(10));
+        assert_eq!(handshaking.next_deadline(None, false), Some(after(t(10), REKEY_TIMEOUT)));
     }
 }
