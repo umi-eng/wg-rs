@@ -101,21 +101,25 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
 
     /// Promotes a newly negotiated initiator session directly to `current`.
     ///
-    /// An unconfirmed responder session in `next` is demoted to `previous`
-    /// rather than dropped: both sides may have initiated concurrently, and the
-    /// peer is allowed to keep sending on that session until it is confirmed.
+    /// The previous `current` is retained as `previous` so packets still in
+    /// flight on it can be received. An unconfirmed responder session in `next`
+    /// is left in place: both sides may have initiated concurrently, and the
+    /// peer is allowed to confirm it later.
     pub(crate) fn install_initiator_session(&mut self, session: Session<REPLAY_WORDS>) {
-        self.previous = match self.next.take() {
-            Some(next) => Some(next),
-            None => self.current.take(),
-        };
+        self.previous = self.current.take();
         self.current = Some(session);
         self.pending = None;
         self.timers.on_handshake_complete();
     }
 
     /// Installs a responder session into `next` pending key confirmation.
+    ///
+    /// An existing unconfirmed session is demoted to `previous` rather than
+    /// dropped, so a peer cannot churn initiations to make it unreachable.
     pub(crate) fn install_responder_session(&mut self, session: Session<REPLAY_WORDS>) {
+        if let Some(old) = self.next.take() {
+            self.previous = Some(old);
+        }
         self.next = Some(session);
     }
 
@@ -253,22 +257,30 @@ mod tests {
         assert!(peer.owns_index(30));
         assert_eq!(peer.current.as_ref().unwrap().local_index, 10);
 
+        // A newer initiation demotes the unconfirmed session instead of dropping it.
+        peer.install_responder_session(session(35, 45, t(0), false));
+        assert_eq!(peer.next.as_ref().unwrap().local_index, 35);
+        assert_eq!(peer.previous.as_ref().unwrap().local_index, 30);
+        assert!(peer.owns_index(30));
+
         peer.confirm_next_session();
-        assert_eq!(peer.current.as_ref().unwrap().local_index, 30);
+        assert_eq!(peer.current.as_ref().unwrap().local_index, 35);
         assert_eq!(peer.previous.as_ref().unwrap().local_index, 10);
         assert!(peer.next.is_none());
 
-        // A new initiator session keeps only one previous generation.
-        peer.install_initiator_session(session(50, 60, t(0), true));
-        assert_eq!(peer.current.as_ref().unwrap().local_index, 50);
-        assert_eq!(peer.previous.as_ref().unwrap().local_index, 30);
-        assert!(peer.next.is_none());
+        // A new initiator session keeps `current` as `previous` and leaves an
+        // unconfirmed responder session in `next`.
+        peer.install_responder_session(session(40, 50, t(0), false));
+        peer.install_initiator_session(session(60, 70, t(0), true));
+        assert_eq!(peer.current.as_ref().unwrap().local_index, 60);
+        assert_eq!(peer.previous.as_ref().unwrap().local_index, 35);
+        assert_eq!(peer.next.as_ref().unwrap().local_index, 40);
 
         peer.zero_keys();
         assert!(peer.current.is_none());
         assert!(peer.previous.is_none());
         assert!(peer.next.is_none());
-        assert!(!peer.owns_index(50));
+        assert!(!peer.owns_index(60));
     }
 
     #[test]
