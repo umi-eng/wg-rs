@@ -29,7 +29,7 @@ pub struct PeerConfig<'a> {
 }
 
 /// Complete protocol state for a single WireGuard peer.
-pub struct Peer<'a, const REPLAY_WORDS: usize = 32> {
+pub struct Peer<'a, const REPLAY_WORDS: usize = 128> {
     pub public_key: PublicKey,
     pub(crate) preshared_key: SecretKey,
     pub(crate) static_dh: StaticDh,

@@ -42,7 +42,7 @@ impl From<CryptoError> for SessionError {
 }
 
 /// Transport keypair and per-session anti-replay state.
-pub struct Session<const REPLAY_WORDS: usize = 32> {
+pub struct Session<const REPLAY_WORDS: usize = 128> {
     pub local_index: u32,
     pub remote_index: u32,
     send_key: [u8; 32],
