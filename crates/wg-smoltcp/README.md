@@ -28,11 +28,15 @@ physical NIC as interface 0 (for the outer UDP route). Then:
 
 - **Outbound:** `smoltcp` calls `Device::transmit`; the encrypted packet is
   retrieved with `WgDevice::take_tx` and sent over the outer UDP socket.
-  `take_handshake_needed` reports peers whose session must be initiated first.
+  `take_handshake_needed` reports peers whose session must be initiated first,
+  and `take_tx_error` reports packets that could not be staged (for example, no
+  route). Drain `take_tx` after every poll so a reply cannot replace a pending
+  packet.
 - **Inbound:** receive UDP into `WgDevice::rx_buf_mut` and call `ingest_rx_buf`
   (or `ingest_udp` with a slice). `IngestResult::PacketReady` makes the decrypted
   packet available to `smoltcp`; `IngestResult::SendReply` means send
-  `reply_buf[..len]` back to the sender.
+  `reply_buf[..len]` back to the sender. Ingesting while a packet is still staged
+  returns `TunnelError::RxBufferFull` instead of overwriting it.
 - **Timers:** `poll_timers` emits handshake initiations and keepalives; schedule
   it at `next_deadline`.
 
