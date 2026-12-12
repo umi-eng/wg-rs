@@ -138,6 +138,7 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
         self.previous = None;
         self.next = None;
         self.pending = None;
+        self.timers.reset();
     }
 
     pub(crate) fn poll_timers(&mut self, now: Instant) -> Option<TimerAction> {
@@ -330,5 +331,31 @@ mod tests {
 
         assert_eq!(peer.poll_timers(t(REKEY_ATTEMPT_TIME.as_secs())), Some(TimerAction::ZeroKeys));
         assert!(peer.current.is_none());
+    }
+
+    #[test]
+    fn zero_keys_resets_timers() {
+        let mut crypto = SoftwareCrypto;
+        let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
+        let mut peer = new_peer(&mut crypto, &mut allowed, Some(Duration::from_secs(25)));
+
+        peer.install_initiator_session(session(1, 2, t(0), true));
+        peer.timers.on_data_sent(t(1), false);
+        peer.timers.on_data_received(t(2), false);
+        peer.timers.request_rekey();
+
+        peer.zero_keys();
+
+        assert!(peer.current.is_none());
+        assert_eq!(peer.timers.last_sent_data, None);
+        assert_eq!(peer.timers.last_received_data, None);
+        assert!(!peer.timers.need_passive_keepalive);
+        assert!(!peer.timers.rekey_requested);
+        assert_eq!(peer.timers.persistent_keepalive, Some(Duration::from_secs(25)));
+        assert_eq!(
+            peer.next_deadline(),
+            Some(Instant(0)),
+            "persistent keepalive is due immediately after keys are zeroed"
+        );
     }
 }
