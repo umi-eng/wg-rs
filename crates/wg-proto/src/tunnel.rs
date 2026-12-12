@@ -11,8 +11,8 @@ use crate::crypto::Random;
 use crate::crypto::RandomError;
 use crate::crypto::SecretKey;
 use crate::noise::HandshakeError;
-use crate::noise::begin_consume_initiation;
-use crate::noise::consume_response;
+use crate::noise::begin_consume_initiation_unchecked;
+use crate::noise::consume_response_unchecked;
 use crate::noise::create_initiation;
 use crate::noise::create_response;
 use crate::noise::finish_consume_initiation;
@@ -405,8 +405,8 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
 
         // MAC1 is derived from public information, so it only proves the packet
         // targets this tunnel. Verify it first, then MAC2 (when under load) before
-        // `begin_consume_initiation` spends a Curve25519 DH on the packet. This is
-        // the ordering the protocol requires for cookie-based DoS mitigation.
+        // the handshake spends a Curve25519 DH on the packet. This is the ordering
+        // the protocol requires for cookie-based DoS mitigation.
         if !verify_mac1(&mut self.crypto, &self.local_mac1_key, msg.mac1_input(), &msg.mac1) {
             return Err(TunnelError::Handshake(HandshakeError::InvalidMac1));
         }
@@ -435,11 +435,10 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             return Ok(DecapResult::SendReply { peer_idx: None, len: COOKIE_REPLY_SIZE });
         }
 
-        let mut parsed = begin_consume_initiation(
+        let mut parsed = begin_consume_initiation_unchecked(
             &mut self.crypto,
             &self.local_private,
             &self.local_public,
-            &self.local_mac1_key,
             msg,
         )?;
 
@@ -540,10 +539,9 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             .as_ref()
             .ok_or(TunnelError::Handshake(HandshakeError::UnexpectedResponse))?;
 
-        let keys = consume_response(
+        let keys = consume_response_unchecked(
             &mut self.crypto,
             &self.local_private,
-            &self.local_mac1_key,
             &peer.preshared_key,
             pending,
             msg,
