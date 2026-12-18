@@ -47,20 +47,66 @@ const UNDER_LOAD_HANDSHAKE_LIMIT: u32 = 8;
 /// Window over which inbound handshakes are counted for automatic under-load detection.
 const UNDER_LOAD_WINDOW: Duration = Duration::from_secs(1);
 
+/// Failure from a [`Tunnel`] operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TunnelError {
+    /// Peer index is out of range.
     InvalidPeerIndex,
+    /// No peer's AllowedIPs match the destination.
     NoRoute,
+    /// Decrypted inner packet source address is not allowed for the peer.
     DisallowedSourceIp,
+    /// Transport or cookie packet references an unknown session index.
     UnknownSession,
+    /// Caller-provided buffer is too small.
     BufferTooSmall,
+    /// A decrypted packet is still staged in the RX buffer.
     RxBufferFull,
+    /// Malformed wire framing.
     Wire(WireError),
+    /// Malformed inner IP packet.
     Routing(RoutingError),
+    /// Handshake processing failed.
     Handshake(HandshakeError),
+    /// Session encryption or decryption failed.
     Session(SessionError),
+    /// Cryptographic operation failed.
     Crypto(CryptoError),
+    /// Randomness source failed.
     Random(RandomError),
+}
+
+impl core::fmt::Display for TunnelError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidPeerIndex => f.write_str("invalid peer index"),
+            Self::NoRoute => f.write_str("no route to peer"),
+            Self::DisallowedSourceIp => f.write_str("disallowed source IP"),
+            Self::UnknownSession => f.write_str("unknown session"),
+            Self::BufferTooSmall => f.write_str("buffer too small"),
+            Self::RxBufferFull => f.write_str("RX buffer full"),
+            Self::Wire(e) => write!(f, "wire error: {e}"),
+            Self::Routing(e) => write!(f, "routing error: {e}"),
+            Self::Handshake(e) => write!(f, "handshake error: {e}"),
+            Self::Session(e) => write!(f, "session error: {e}"),
+            Self::Crypto(e) => write!(f, "crypto error: {e}"),
+            Self::Random(e) => write!(f, "random error: {e}"),
+        }
+    }
+}
+
+impl core::error::Error for TunnelError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Wire(e) => Some(e),
+            Self::Routing(e) => Some(e),
+            Self::Handshake(e) => Some(e),
+            Self::Session(e) => Some(e),
+            Self::Crypto(e) => Some(e),
+            Self::Random(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 impl From<WireError> for TunnelError {
@@ -112,28 +158,55 @@ impl From<CookieError> for TunnelError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncapResult {
     /// Encrypted WireGuard transport packet written to buffer (`0..len`).
-    SendPacket { peer_idx: usize, len: usize, needs_rekey: bool },
+    SendPacket {
+        /// Peer the packet is encrypted for.
+        peer_idx: usize,
+        /// Wire packet length.
+        len: usize,
+        /// Whether the caller should start a rekey.
+        needs_rekey: bool,
+    },
     /// Peer has no active session; caller should initiate a handshake.
-    NeedsHandshake { peer_idx: usize },
+    NeedsHandshake {
+        /// Peer that needs a handshake.
+        peer_idx: usize,
+    },
 }
 
 /// Result of processing an inbound WireGuard UDP payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecapResult {
     /// Decrypted inner IP packet resides in-place at `buf[offset..offset + len]`.
-    InnerPacket { peer_idx: usize, offset: usize, len: usize },
+    InnerPacket {
+        /// Peer that sent the packet.
+        peer_idx: usize,
+        /// Offset of the inner IP packet in the input buffer.
+        offset: usize,
+        /// Length of the inner IP packet.
+        len: usize,
+    },
     /// Valid empty keepalive received.
-    Keepalive { peer_idx: usize },
+    Keepalive {
+        /// Peer that sent the keepalive.
+        peer_idx: usize,
+    },
     /// Control packet processed (e.g., CookieReply); nothing to send.
     Done,
     /// Protocol reply written into `reply_buf[..len]` (HandshakeResponse, CookieReply, or key-confirmation keepalive).
-    SendReply { peer_idx: Option<usize>, len: usize },
+    SendReply {
+        /// Peer that triggered the reply, if known.
+        peer_idx: Option<usize>,
+        /// Length of the reply in `reply_buf`.
+        len: usize,
+    },
 }
 
 /// Timer event emitted by [`Tunnel::poll_timers`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TunnelTimerEvent {
+    /// Peer whose timer fired.
     pub peer_idx: usize,
+    /// Action to perform for the peer.
     pub action: TimerAction,
 }
 
@@ -151,6 +224,7 @@ pub struct Tunnel<'a, C: Crypto, const REPLAY_WORDS: usize = 128> {
 }
 
 impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
+    /// Creates a tunnel with the local static key and peer table.
     pub fn new(
         mut crypto: C,
         local_private: SecretKey,
@@ -172,18 +246,22 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         }
     }
 
+    /// Returns the local static public key.
     pub fn local_public_key(&self) -> PublicKey {
         self.local_public
     }
 
+    /// Returns the configured peers.
     pub fn peers(&self) -> &[Peer<'a, REPLAY_WORDS>] {
         &self.peers
     }
 
+    /// Returns the configured peers mutably.
     pub fn peers_mut(&mut self) -> &mut [Peer<'a, REPLAY_WORDS>] {
         &mut self.peers
     }
 
+    /// Returns the crypto backend mutably.
     pub fn crypto_mut(&mut self) -> &mut C {
         &mut self.crypto
     }

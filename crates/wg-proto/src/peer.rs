@@ -22,19 +22,25 @@ use zeroize::Zeroize;
 
 /// Configuration needed to instantiate a [`Peer`].
 pub struct PeerConfig<'a> {
+    /// Remote peer's static public key.
     pub public_key: PublicKey,
+    /// Optional preshared key mixed into the handshake.
     pub preshared_key: Option<SecretKey>,
+    /// CIDR prefixes routed to this peer.
     pub allowed_ips: ManagedSlice<'a, AllowedIp>,
+    /// Optional persistent keepalive interval.
     pub persistent_keepalive: Option<Duration>,
 }
 
 /// Complete protocol state for a single WireGuard peer.
 pub struct Peer<'a, const REPLAY_WORDS: usize = 128> {
+    /// Remote peer's static public key.
     pub public_key: PublicKey,
     pub(crate) preshared_key: SecretKey,
     pub(crate) static_dh: StaticDh,
     pub(crate) mac1_key: [u8; 32],
     pub(crate) cookie_key: [u8; 32],
+    /// CIDR prefixes routed to this peer.
     pub allowed_ips: ManagedSlice<'a, AllowedIp>,
     pub(crate) last_timestamp: Tai64n,
     pub(crate) pending: Option<PendingInitiation>,
@@ -80,6 +86,7 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
         })
     }
 
+    /// Returns `true` if `current` holds a session that has not expired at `now`.
     pub fn has_active_session(&self, now: Instant) -> bool {
         self.current.as_ref().is_some_and(|s| !s.is_expired(now))
     }
