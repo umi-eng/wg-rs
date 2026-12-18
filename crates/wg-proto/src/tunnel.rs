@@ -647,6 +647,10 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
     }
 
     /// Polls all peers' timers and returns the first due action at `now`.
+    ///
+    /// Only one event is returned per call. Act on the event (initiate the
+    /// handshake or send the keepalive) and call again until `None` to drain
+    /// all due events across peers.
     pub fn poll_timers(&mut self, now: Instant) -> Option<TunnelTimerEvent> {
         for (peer_idx, peer) in self.peers.iter_mut().enumerate() {
             if let Some(action) = peer.poll_timers(now) {
@@ -1885,6 +1889,47 @@ mod tests {
                 .unwrap(),
             DecapResult::InnerPacket { .. }
         ));
+    }
+
+    #[test]
+    fn poll_timers_drains_multiple_peers() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let mut allowed_0 = all_ips();
+        let mut allowed_1 = all_ips();
+        let mut peers = [
+            make_peer(
+                &mut crypto,
+                &priv_a,
+                &PRIVATE_B,
+                &mut allowed_0,
+                Some(Duration::from_secs(25)),
+            ),
+            make_peer(
+                &mut crypto,
+                &priv_a,
+                &PRIVATE_C,
+                &mut allowed_1,
+                Some(Duration::from_secs(25)),
+            ),
+        ];
+        let mut tun: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers));
+        let mut rng = StepRng(60);
+        let now = t(10);
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+
+        let first = tun.poll_timers(now).unwrap();
+        assert_eq!(first.peer_idx, 0);
+        assert_eq!(first.action, TimerAction::SendHandshakeInitiation);
+        tun.initiate_handshake(0, now, tai(1, 0), &mut rng, &mut init).unwrap();
+
+        let second = tun.poll_timers(now).unwrap();
+        assert_eq!(second.peer_idx, 1);
+        assert_eq!(second.action, TimerAction::SendHandshakeInitiation);
+        tun.initiate_handshake(1, now, tai(2, 0), &mut rng, &mut init).unwrap();
+
+        assert_eq!(tun.poll_timers(now), None);
     }
 
     #[test]

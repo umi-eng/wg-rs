@@ -62,7 +62,8 @@ match tunnel.decapsulate_in_place(&mut udp_payload, src_addr, now, &mut rng, &mu
 }
 
 // Drive protocol timers (rekey, keepalive, dead-peer detection).
-if let Some(event) = tunnel.poll_timers(now) {
+// Act on each event and loop until `None` to drain all due peers.
+while let Some(event) = tunnel.poll_timers(now) {
     // handle event.action for event.peer_idx
 }
 ```
