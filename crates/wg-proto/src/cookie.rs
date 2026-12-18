@@ -14,14 +14,36 @@ use zerocopy::byteorder::little_endian::U32;
 use zeroize::Zeroize;
 use zeroize::Zeroizing;
 
+/// BLAKE2s label for deriving the MAC1 key from a public key.
 pub const LABEL_MAC1: &[u8; 8] = b"mac1----";
+/// BLAKE2s label for deriving the cookie key from a public key.
 pub const LABEL_COOKIE: &[u8; 8] = b"cookie--";
 
 /// Failure while generating a cookie or MAC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CookieError {
+    /// Randomness source failed.
     Random(RandomError),
+    /// Cryptographic operation failed.
     Crypto(CryptoError),
+}
+
+impl core::fmt::Display for CookieError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Random(e) => write!(f, "random error: {e}"),
+            Self::Crypto(e) => write!(f, "crypto error: {e}"),
+        }
+    }
+}
+
+impl core::error::Error for CookieError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Random(e) => Some(e),
+            Self::Crypto(e) => Some(e),
+        }
+    }
 }
 
 impl From<RandomError> for CookieError {
@@ -36,14 +58,17 @@ impl From<CryptoError> for CookieError {
     }
 }
 
+/// Derives the MAC1 key for a peer's public key.
 pub fn derive_mac1_key<C: Crypto>(crypto: &mut C, public_key: &[u8; 32]) -> [u8; 32] {
     crypto.blake2s_256(&[LABEL_MAC1, public_key])
 }
 
+/// Derives the cookie encryption key for a peer's public key.
 pub fn derive_cookie_key<C: Crypto>(crypto: &mut C, public_key: &[u8; 32]) -> [u8; 32] {
     crypto.blake2s_256(&[LABEL_COOKIE, public_key])
 }
 
+/// Computes the 16-byte MAC1 over a handshake message prefix.
 pub fn compute_mac1<C: Crypto>(
     crypto: &mut C,
     mac1_key: &[u8; 32],
@@ -52,6 +77,7 @@ pub fn compute_mac1<C: Crypto>(
     crypto.blake2s_mac_128(mac1_key, &[msg_without_macs])
 }
 
+/// Computes the 16-byte MAC2 over a handshake message prefix.
 pub fn compute_mac2<C: Crypto>(
     crypto: &mut C,
     cookie: &[u8; 16],
@@ -90,10 +116,12 @@ impl Drop for CookieState {
 }
 
 impl CookieState {
+    /// Creates an empty cookie state.
     pub const fn new() -> Self {
         Self { cookie: [0; 16], received_at: None, last_mac1: [0; 16], has_last_mac1: false }
     }
 
+    /// Records the MAC1 of the last outgoing handshake for cookie binding.
     pub fn set_last_mac1(&mut self, mac1: [u8; 16]) {
         self.last_mac1 = mac1;
         self.has_last_mac1 = true;
@@ -155,6 +183,7 @@ impl Drop for CookieGenerator {
 }
 
 impl CookieGenerator {
+    /// Creates a generator bound to the local public key.
     pub fn new<C: Crypto>(crypto: &mut C, local_public: &[u8; 32]) -> Self {
         Self {
             secret: [0; 32],

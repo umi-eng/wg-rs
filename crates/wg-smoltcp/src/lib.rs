@@ -2,6 +2,7 @@
 
 #![no_std]
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 use smoltcp::phy::Device;
 use smoltcp::phy::DeviceCapabilities;
@@ -36,11 +37,22 @@ pub const fn wire_buf_size(mtu: usize) -> usize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IngestResult {
     /// Decrypted inner IP packet is staged for the next `smoltcp` `Interface::poll`.
-    PacketReady { peer_idx: usize },
+    PacketReady {
+        /// Peer that sent the packet.
+        peer_idx: usize,
+    },
     /// Protocol reply was written into `reply_buf[..len]` and must be sent back to the sender.
-    SendReply { peer_idx: Option<usize>, len: usize },
+    SendReply {
+        /// Peer that triggered the reply, if known.
+        peer_idx: Option<usize>,
+        /// Length of the reply in `reply_buf`.
+        len: usize,
+    },
     /// Valid keepalive received; no inner packet to deliver.
-    Keepalive { peer_idx: usize },
+    Keepalive {
+        /// Peer that sent the keepalive.
+        peer_idx: usize,
+    },
     /// Control message processed (e.g. `CookieReply`); nothing to send.
     Done,
 }
@@ -109,6 +121,7 @@ impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
 impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS: usize>
     WgDevice<'a, C, MTU, BUF_SIZE, REPLAY_WORDS>
 {
+    /// Creates a device wrapping `tunnel` with fixed-size staging buffers.
     pub fn new(tunnel: Tunnel<'a, C, REPLAY_WORDS>) -> Self {
         const { assert!(BUF_SIZE >= wire_buf_size(MTU), "BUF_SIZE must be >= wire_buf_size(MTU)") };
         Self {
@@ -122,10 +135,12 @@ impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
         }
     }
 
+    /// Returns the wrapped WireGuard tunnel.
     pub fn tunnel(&self) -> &Tunnel<'a, C, REPLAY_WORDS> {
         &self.tunnel
     }
 
+    /// Returns the wrapped WireGuard tunnel mutably.
     pub fn tunnel_mut(&mut self) -> &mut Tunnel<'a, C, REPLAY_WORDS> {
         &mut self.tunnel
     }
@@ -258,6 +273,7 @@ impl<'a, C: Crypto, const MTU: usize, const BUF_SIZE: usize, const REPLAY_WORDS:
     }
 }
 
+/// RX token handing a decrypted inner IP packet to `smoltcp`.
 pub struct WgRxToken<'a> {
     buf: &'a mut [u8],
 }
@@ -273,6 +289,7 @@ impl RxToken for WgRxToken<'_> {
     }
 }
 
+/// TX token staging an outbound inner IP packet and encrypting it in place.
 pub struct WgTxToken<'a, 't, C: Crypto, const BUF_SIZE: usize, const REPLAY_WORDS: usize> {
     tunnel: &'a mut Tunnel<'t, C, REPLAY_WORDS>,
     tx_buf: &'a mut [u8; BUF_SIZE],

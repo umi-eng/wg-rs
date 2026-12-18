@@ -25,11 +25,13 @@ impl<const WORDS: usize> ReplayFilter<WORDS> {
     const WINDOW_BITS: u64 = (WORDS as u64 - 1) * BITS_PER_WORD;
     const VALID: () = assert!(WORDS > 0 && WORDS.is_power_of_two());
 
+    /// Creates an empty replay filter.
     pub const fn new() -> Self {
         let () = Self::VALID;
         Self { last: 0, bitmap: [0; WORDS] }
     }
 
+    /// Clears all recorded counters.
     pub fn reset(&mut self) {
         self.last = 0;
         self.bitmap = [0; WORDS];
