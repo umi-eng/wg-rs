@@ -363,7 +363,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             &mut self.crypto,
             rng,
             &self.local_public,
-            &peer.public_key,
+            &peer.public_key(),
             &peer.static_dh.0,
             &peer.mac1_key,
             &mut peer.cookie,
@@ -533,7 +533,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         let peer_idx = self
             .peers
             .iter()
-            .position(|p| p.public_key == parsed.remote_static)
+            .position(|p| p.public_key() == parsed.remote_static)
             .ok_or(TunnelError::Handshake(HandshakeError::UnknownPeer))?;
 
         let local_index = self.alloc_index(rng)?;
@@ -936,7 +936,7 @@ mod tests {
         assert_eq!(tun.local_public_key(), pub_a);
         assert_eq!(tun.peers().len(), 2);
         assert_eq!(tun.peers_mut().len(), 2);
-        assert_eq!(tun.peers()[1].public_key, PublicKey(crypto.public_key(&PRIVATE_C)));
+        assert_eq!(tun.peers()[1].public_key(), PublicKey(crypto.public_key(&PRIVATE_C)));
 
         // The longest matching prefix wins across peers.
         assert_eq!(tun.route_peer(IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3))), Some(1));
