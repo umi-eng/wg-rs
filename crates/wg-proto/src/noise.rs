@@ -23,7 +23,9 @@ use zerocopy::byteorder::little_endian::U32;
 use zeroize::Zeroize;
 use zeroize::Zeroizing;
 
+/// Noise protocol construction string.
 pub const CONSTRUCTION: &[u8] = b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
+/// WireGuard protocol identifier string.
 pub const IDENTIFIER: &[u8] = b"WireGuard v1 zx2c4 Jason@zx2c4.com";
 
 /// `BLAKE2s-256(CONSTRUCTION)`.
@@ -40,14 +42,44 @@ pub const INITIAL_HASH: [u8; 32] = [
 
 const ZERO_NONCE: [u8; 12] = [0u8; 12];
 
+/// Failure while creating or consuming a handshake message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandshakeError {
+    /// MAC1 did not authenticate the handshake message.
     InvalidMac1,
+    /// Cryptographic operation failed.
     Crypto(CryptoError),
+    /// Randomness source failed.
     Random(RandomError),
+    /// Handshake names a peer that is not configured.
     UnknownPeer,
+    /// Initiation timestamp is not newer than the last accepted one.
     ReplayTimestamp,
+    /// Response does not match any pending initiation.
     UnexpectedResponse,
+}
+
+impl core::fmt::Display for HandshakeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidMac1 => f.write_str("invalid MAC1"),
+            Self::Crypto(e) => write!(f, "crypto error: {e}"),
+            Self::Random(e) => write!(f, "random error: {e}"),
+            Self::UnknownPeer => f.write_str("unknown peer"),
+            Self::ReplayTimestamp => f.write_str("replayed handshake timestamp"),
+            Self::UnexpectedResponse => f.write_str("unexpected handshake response"),
+        }
+    }
+}
+
+impl core::error::Error for HandshakeError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Crypto(e) => Some(e),
+            Self::Random(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 impl From<CryptoError> for HandshakeError {
@@ -64,10 +96,15 @@ impl From<RandomError> for HandshakeError {
 
 /// Active initiator handshake state awaiting a Handshake Response.
 pub struct PendingInitiation {
+    /// Noise chaining key.
     pub chaining_key: [u8; 32],
+    /// Noise handshake hash.
     pub hash: [u8; 32],
+    /// Ephemeral private key for this initiation.
     pub ephemeral_private: [u8; 32],
+    /// Local sender index for this initiation.
     pub local_index: u32,
+    /// Time the initiation was created.
     pub created_at: Instant,
 }
 
@@ -81,11 +118,17 @@ impl Drop for PendingInitiation {
 
 /// Intermediate state after decrypting `encrypted_static` on the responder side.
 pub struct ParsedInitiation {
+    /// Noise chaining key.
     pub chaining_key: [u8; 32],
+    /// Noise handshake hash.
     pub hash: [u8; 32],
+    /// Initiator's ephemeral public key.
     pub remote_ephemeral: [u8; 32],
+    /// Initiator's static public key.
     pub remote_static: PublicKey,
+    /// Initiator's sender index.
     pub remote_index: u32,
+    /// Encrypted TAI64N timestamp.
     pub encrypted_timestamp: [u8; 28],
 }
 
@@ -100,7 +143,9 @@ impl Drop for ParsedInitiation {
 
 /// Transport keys derived at handshake completion.
 pub struct TransportKeys {
+    /// Key for outbound transport packets.
     pub send_key: [u8; 32],
+    /// Key for inbound transport packets.
     pub recv_key: [u8; 32],
 }
 

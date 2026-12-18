@@ -30,15 +30,16 @@ physical NIC as interface 0 (for the outer UDP route). Then:
   retrieved with `WgDevice::take_tx` and sent over the outer UDP socket.
   `take_handshake_needed` reports peers whose session must be initiated first,
   and `take_tx_error` reports packets that could not be staged (for example, no
-  route). Drain `take_tx` after every poll so a reply cannot replace a pending
-  packet.
+  route); both are small queues, so drain them until `None`. Drain `take_tx`
+  after every poll: while a packet is staged, ingress is refused so a reply
+  cannot overwrite it.
 - **Inbound:** receive UDP into `WgDevice::rx_buf_mut` and call `ingest_rx_buf`
   (or `ingest_udp` with a slice). `IngestResult::PacketReady` makes the decrypted
   packet available to `smoltcp`; `IngestResult::SendReply` means send
   `reply_buf[..len]` back to the sender. Ingesting while a packet is still staged
   returns `TunnelError::RxBufferFull` instead of overwriting it.
 - **Timers:** `poll_timers` emits handshake initiations and keepalives; schedule
-  it at `next_deadline`.
+  it at `next_deadline` and call it until `None` to drain all due peers.
 
 `DEFAULT_MTU` (1420) and `wire_buf_size(mtu)` help size buffers for a given inner
 MTU; `to_smoltcp_instant` / `from_smoltcp_instant` convert between the two clock

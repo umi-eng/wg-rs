@@ -4,12 +4,28 @@ use core::net::IpAddr;
 use core::net::Ipv4Addr;
 use core::net::Ipv6Addr;
 
+/// Failure while parsing an inner IP packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoutingError {
+    /// Buffer is shorter than the minimum IP header.
     PacketTooShort,
+    /// IP version nibble is not 4 or 6.
     UnknownIpVersion(u8),
+    /// IP total length is inconsistent with the header or buffer.
     InvalidTotalLength,
 }
+
+impl core::fmt::Display for RoutingError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::PacketTooShort => f.write_str("packet too short"),
+            Self::UnknownIpVersion(v) => write!(f, "unknown IP version {v}"),
+            Self::InvalidTotalLength => f.write_str("invalid IP total length"),
+        }
+    }
+}
+
+impl core::error::Error for RoutingError {}
 
 /// CIDR prefix allowed for a peer (cryptokey routing entry).
 ///
@@ -31,18 +47,22 @@ impl AllowedIp {
         Self { addr, prefix_len: if prefix_len > max { max } else { prefix_len } }
     }
 
+    /// Creates an IPv4 CIDR entry.
     pub const fn v4(addr: Ipv4Addr, prefix_len: u8) -> Self {
         Self::new(IpAddr::V4(addr), prefix_len)
     }
 
+    /// Creates an IPv6 CIDR entry.
     pub const fn v6(addr: Ipv6Addr, prefix_len: u8) -> Self {
         Self::new(IpAddr::V6(addr), prefix_len)
     }
 
+    /// Returns the network address.
     pub const fn addr(&self) -> IpAddr {
         self.addr
     }
 
+    /// Returns the prefix length in bits.
     pub const fn prefix_len(&self) -> u8 {
         self.prefix_len
     }
@@ -80,8 +100,11 @@ const fn v6_mask(prefix_len: u8) -> u128 {
 /// Extracted metadata from a decrypted inner IPv4/IPv6 packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InnerIpHeader {
+    /// Source address.
     pub src: IpAddr,
+    /// Destination address.
     pub dst: IpAddr,
+    /// Unpadded IP packet length.
     pub total_len: usize,
 }
 

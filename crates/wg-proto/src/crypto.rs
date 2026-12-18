@@ -3,6 +3,7 @@
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
+/// Failure from a [`Crypto`] backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CryptoError {
     /// DH shared secret was the all-zero low-order point.
@@ -15,6 +16,19 @@ pub enum CryptoError {
     DecryptionFailed,
 }
 
+impl core::fmt::Display for CryptoError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidKey => f.write_str("invalid key"),
+            Self::InvalidKeyLength => f.write_str("invalid key length"),
+            Self::EncryptionFailed => f.write_str("encryption failed"),
+            Self::DecryptionFailed => f.write_str("decryption failed"),
+        }
+    }
+}
+
+impl core::error::Error for CryptoError {}
+
 /// 32-byte WireGuard secret key (static private key or preshared key), zeroized on drop.
 #[derive(Clone)]
 pub struct SecretKey([u8; 32]);
@@ -26,13 +40,16 @@ impl Drop for SecretKey {
 }
 
 impl SecretKey {
+    /// All-zero secret key.
     pub const ZERO: Self = Self([0u8; 32]);
 
+    /// Creates a secret key from raw bytes.
     #[inline]
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
+    /// Returns the raw key bytes.
     #[inline]
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
@@ -47,14 +64,19 @@ impl From<[u8; 32]> for SecretKey {
 
 /// 32-byte WireGuard Curve25519 public key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct PublicKey(pub [u8; 32]);
+pub struct PublicKey(
+    /// Raw public key bytes.
+    pub [u8; 32],
+);
 
 impl PublicKey {
+    /// Creates a public key from raw bytes.
     #[inline]
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
+    /// Returns the raw key bytes.
     #[inline]
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
@@ -70,6 +92,14 @@ impl From<[u8; 32]> for PublicKey {
 /// Error returned when a [`Random`] source cannot produce output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RandomError;
+
+impl core::fmt::Display for RandomError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("randomness source failed")
+    }
+}
+
+impl core::error::Error for RandomError {}
 
 /// Cryptographically secure randomness source.
 ///
@@ -207,6 +237,7 @@ pub fn hmac_blake2s<C: Crypto, const N: usize>(
     out
 }
 
+/// WireGuard KDF1: derives one 32-byte key from `key` and `input`.
 pub fn kdf1<C: Crypto>(crypto: &mut C, key: &[u8; 32], input: &[u8]) -> [u8; 32] {
     let mut t0 = hmac_blake2s(crypto, key, [input]);
     let t1 = hmac_blake2s(crypto, &t0, [&[0x01]]);
@@ -214,6 +245,7 @@ pub fn kdf1<C: Crypto>(crypto: &mut C, key: &[u8; 32], input: &[u8]) -> [u8; 32]
     t1
 }
 
+/// WireGuard KDF2: derives two 32-byte keys from `key` and `input`.
 pub fn kdf2<C: Crypto>(crypto: &mut C, key: &[u8; 32], input: &[u8]) -> ([u8; 32], [u8; 32]) {
     let mut t0 = hmac_blake2s(crypto, key, [input]);
     let t1 = hmac_blake2s(crypto, &t0, [&[0x01]]);
@@ -222,6 +254,7 @@ pub fn kdf2<C: Crypto>(crypto: &mut C, key: &[u8; 32], input: &[u8]) -> ([u8; 32
     (t1, t2)
 }
 
+/// WireGuard KDF3: derives three 32-byte keys from `key` and `input`.
 pub fn kdf3<C: Crypto>(
     crypto: &mut C,
     key: &[u8; 32],
