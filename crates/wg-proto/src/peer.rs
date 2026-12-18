@@ -340,7 +340,7 @@ mod tests {
         let mut peer = new_peer(&mut crypto, &mut allowed, Some(Duration::from_secs(25)));
 
         peer.install_initiator_session(session(1, 2, t(0), true));
-        peer.timers.on_data_sent(t(1), false);
+        peer.timers.on_data_sent(t(1));
         peer.timers.on_data_received(t(2), false);
         peer.timers.request_rekey();
 

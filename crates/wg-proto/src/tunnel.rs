@@ -346,14 +346,21 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             return Ok(EncapResult::NeedsHandshake { peer_idx });
         }
 
-        let wire_len = session.encrypt_in_place(&mut self.crypto, buf, plaintext_len, now)?;
+        let wire_len = match session.encrypt_in_place(&mut self.crypto, buf, plaintext_len, now) {
+            Ok(len) => len,
+            Err(SessionError::SessionExpired | SessionError::NonceExhausted) => {
+                peer.timers.request_rekey();
+                return Ok(EncapResult::NeedsHandshake { peer_idx });
+            }
+            Err(e) => return Err(e.into()),
+        };
         let needs_rekey = session.send_nonce >= REKEY_AFTER_MESSAGES
             || (session.is_initiator
                 && now.saturating_duration_since(session.created_at) >= REKEY_AFTER_TIME);
         if needs_rekey {
             peer.timers.request_rekey();
         }
-        peer.timers.on_data_sent(now, plaintext_len == 0);
+        peer.timers.on_data_sent(now);
 
         Ok(EncapResult::SendPacket { peer_idx, len: wire_len, needs_rekey })
     }
@@ -564,7 +571,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         }
         let len = session.encrypt_in_place(&mut self.crypto, reply_buf, 0, now)?;
         peer.install_initiator_session(session);
-        peer.timers.on_data_sent(now, true);
+        peer.timers.on_data_sent(now);
 
         Ok(DecapResult::SendReply { peer_idx: Some(peer_idx), len })
     }
@@ -679,6 +686,7 @@ mod tests {
     use crate::session::SessionError;
     use crate::time::Duration;
     use crate::timers::KEEPALIVE_TIMEOUT;
+    use crate::timers::REJECT_AFTER_MESSAGES;
     use crate::timers::REJECT_AFTER_TIME;
     use crate::timers::REKEY_TIMEOUT;
     use crate::wire::MSG_COOKIE_REPLY;
@@ -1885,6 +1893,37 @@ mod tests {
                 .unwrap(),
             DecapResult::InnerPacket { .. }
         ));
+    }
+
+    #[test]
+    fn nonce_exhaustion_requests_a_rekey() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let priv_b = SecretKey::from(PRIVATE_B);
+        let mut allowed_a = all_ips();
+        let mut allowed_b = all_ips();
+        let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut rng_a = StepRng(61);
+        let mut rng_b = StepRng(62);
+        complete_handshake(&mut tun_a, &mut tun_b, &mut rng_a, &mut rng_b, t(10), tai(1, 0));
+
+        tun_a.peers_mut()[0].current.as_mut().unwrap().send_nonce = REJECT_AFTER_MESSAGES;
+        let mut ip_buf = [0u8; 64];
+        let ip_len = write_ipv4(&mut ip_buf, [10, 0, 0, 1], [10, 0, 0, 2], b"ping");
+        let mut wire = [0u8; 128];
+        assert_eq!(
+            tun_a.encapsulate(&ip_buf[..ip_len], &mut wire, t(10)),
+            Ok(EncapResult::NeedsHandshake { peer_idx: 0 })
+        );
+        assert_eq!(
+            tun_a.poll_timers(t(10)),
+            Some(TunnelTimerEvent { peer_idx: 0, action: TimerAction::SendHandshakeInitiation })
+        );
     }
 
     #[test]

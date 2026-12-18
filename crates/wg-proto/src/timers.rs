@@ -67,13 +67,10 @@ impl PeerTimers {
         self.rekey_requested = false;
     }
 
-    pub fn on_data_sent(&mut self, now: Instant, is_keepalive: bool) {
+    pub fn on_data_sent(&mut self, now: Instant) {
         self.last_sent_data = Some(now);
         self.need_passive_keepalive = false;
         self.passive_keepalive_deadline = None;
-        if !is_keepalive {
-            // If no reply arrives within KEEPALIVE_TIMEOUT + REKEY_TIMEOUT, dead-peer detection fires.
-        }
     }
 
     pub fn on_data_received(&mut self, now: Instant, is_keepalive: bool) {
@@ -382,7 +379,7 @@ mod tests {
         let created = t(0);
 
         let mut timers = PeerTimers::new(None);
-        timers.on_data_sent(t(100), false);
+        timers.on_data_sent(t(100));
         assert_eq!(
             timers.poll(after(t(100), Duration(DEAD_PEER.0 - 1)), Some(created), false, 0, true),
             None
@@ -394,7 +391,7 @@ mod tests {
 
         // Any authenticated traffic after the send clears dead-peer detection.
         let mut timers = PeerTimers::new(None);
-        timers.on_data_sent(t(100), false);
+        timers.on_data_sent(t(100));
         timers.on_data_received(t(101), true);
         assert_eq!(timers.poll(after(t(101), DEAD_PEER), Some(created), false, 0, true), None);
     }
@@ -428,7 +425,7 @@ mod tests {
 
         // Sending anything cancels a pending passive keepalive.
         timers.on_data_received(t(120), false);
-        timers.on_data_sent(t(121), true);
+        timers.on_data_sent(t(121));
         assert!(!timers.need_passive_keepalive);
         assert_eq!(timers.passive_keepalive_deadline, None);
 
@@ -448,7 +445,7 @@ mod tests {
             Some(TimerAction::SendKeepalive)
         );
 
-        timers.on_data_sent(t(10), true);
+        timers.on_data_sent(t(10));
         timers.on_data_received(t(10), true);
         assert_eq!(
             timers.poll(after(t(10), Duration(PERSISTENT.0 - 1)), Some(created), false, 0, true),
@@ -481,7 +478,7 @@ mod tests {
     fn reset_clears_runtime_state_and_keeps_the_keepalive_interval() {
         let mut timers = PeerTimers::new(Some(PERSISTENT));
         timers.on_handshake_initiated(t(0));
-        timers.on_data_sent(t(1), false);
+        timers.on_data_sent(t(1));
         timers.on_data_received(t(2), false);
         timers.request_rekey();
 
@@ -521,12 +518,12 @@ mod tests {
 
         // Dead-peer detection.
         let mut dead_peer = PeerTimers::new(None);
-        dead_peer.on_data_sent(t(20), false);
+        dead_peer.on_data_sent(t(20));
         assert_eq!(dead_peer.next_deadline(Some(t(10)), false), Some(after(t(20), DEAD_PEER)));
 
         // Persistent keepalive.
         let mut keepalive = PeerTimers::new(Some(PERSISTENT));
-        keepalive.on_data_sent(t(20), false);
+        keepalive.on_data_sent(t(20));
         keepalive.on_data_received(t(20), true);
         assert_eq!(keepalive.next_deadline(Some(t(10)), false), Some(after(t(20), PERSISTENT)));
 
