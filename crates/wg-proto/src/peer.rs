@@ -15,6 +15,7 @@ use crate::time::Duration;
 use crate::time::Instant;
 use crate::time::Tai64n;
 use crate::timers::PeerTimers;
+use crate::timers::REJECT_AFTER_TIME;
 use crate::timers::TimerAction;
 use core::net::IpAddr;
 use managed::ManagedSlice;
@@ -30,7 +31,7 @@ pub struct PeerConfig<'a> {
 
 /// Complete protocol state for a single WireGuard peer.
 pub struct Peer<'a, const REPLAY_WORDS: usize = 128> {
-    pub public_key: PublicKey,
+    pub(crate) public_key: PublicKey,
     pub(crate) preshared_key: SecretKey,
     pub(crate) static_dh: StaticDh,
     pub(crate) mac1_key: [u8; 32],
@@ -78,6 +79,11 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
             cookie: CookieState::new(),
             timers: PeerTimers::new(config.persistent_keepalive),
         })
+    }
+
+    /// Returns the remote peer's static public key.
+    pub fn public_key(&self) -> PublicKey {
+        self.public_key
     }
 
     pub fn has_active_session(&self, now: Instant) -> bool {
@@ -142,6 +148,7 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
     }
 
     pub(crate) fn poll_timers(&mut self, now: Instant) -> Option<TimerAction> {
+        self.prune_expired_sessions(now);
         let (created, is_init, nonce) = match &self.current {
             Some(s) => (Some(s.created_at), s.is_initiator, s.send_nonce),
             None => (None, false, 0),
@@ -154,12 +161,26 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
         action
     }
 
+    fn prune_expired_sessions(&mut self, now: Instant) {
+        if self.previous.as_ref().is_some_and(|s| s.is_expired(now)) {
+            self.previous = None;
+        }
+        if self.next.as_ref().is_some_and(|s| s.is_expired(now)) {
+            self.next = None;
+        }
+    }
+
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         let (created, is_init) = match &self.current {
             Some(s) => (Some(s.created_at), s.is_initiator),
             None => (None, false),
         };
-        self.timers.next_deadline(created, is_init)
+        let mut deadline = self.timers.next_deadline(created, is_init);
+        for session in [self.previous.as_ref(), self.next.as_ref()].into_iter().flatten() {
+            let expiry = session.created_at.saturating_add(REJECT_AFTER_TIME);
+            deadline = Some(deadline.map_or(expiry, |d| d.min(expiry)));
+        }
+        deadline
     }
 }
 
@@ -217,7 +238,7 @@ mod tests {
         let mut crypto = SoftwareCrypto;
         let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
         let mut peer = new_peer(&mut crypto, &mut allowed, None);
-        let remote = peer.public_key;
+        let remote = peer.public_key();
 
         assert_eq!(peer.static_dh.0, crypto.dh(&LOCAL_PRIVATE, remote.as_bytes()).unwrap());
         assert_eq!(peer.mac1_key, derive_mac1_key(&mut crypto, remote.as_bytes()));
@@ -357,5 +378,47 @@ mod tests {
             Some(Instant(0)),
             "persistent keepalive is due immediately after keys are zeroed"
         );
+    }
+
+    #[test]
+    fn expired_next_and_previous_sessions_are_pruned() {
+        let mut crypto = SoftwareCrypto;
+        let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
+        let mut peer = new_peer(&mut crypto, &mut allowed, None);
+
+        peer.install_responder_session(session(1, 2, t(100), false));
+        peer.confirm_next_session();
+        peer.previous = Some(session(3, 4, t(100), false));
+        peer.next = Some(session(5, 6, t(100), false));
+
+        let expiry = t(100).saturating_add(REJECT_AFTER_TIME);
+        assert_eq!(peer.next_deadline(), Some(expiry));
+
+        assert_eq!(
+            peer.poll_timers(t(100).saturating_add(Duration(REJECT_AFTER_TIME.0 - 1))),
+            None
+        );
+        assert!(peer.previous.is_some());
+        assert!(peer.next.is_some());
+
+        assert_eq!(peer.poll_timers(expiry), None);
+        assert!(peer.previous.is_none());
+        assert!(peer.next.is_none());
+        assert!(!peer.owns_index(3));
+        assert!(!peer.owns_index(5));
+        assert_eq!(
+            peer.next_deadline(),
+            Some(t(100).saturating_add(Duration(REJECT_AFTER_TIME.0 * 3)))
+        );
+    }
+
+    #[test]
+    fn next_deadline_includes_unconfirmed_session_expiry() {
+        let mut crypto = SoftwareCrypto;
+        let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
+        let mut peer = new_peer(&mut crypto, &mut allowed, None);
+
+        peer.next = Some(session(1, 2, t(50), false));
+        assert_eq!(peer.next_deadline(), Some(t(50).saturating_add(REJECT_AFTER_TIME)));
     }
 }
