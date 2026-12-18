@@ -1,0 +1,55 @@
+[package]
+name = "pico2w-rtic"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+# Runs the crypto benchmarks at boot before joining Wi-Fi.
+bench = []
+
+[dependencies]
+wg-proto = { path = "../../crates/wg-proto", default-features = false, features = [
+  "software-crypto",
+] }
+wg-smoltcp = { path = "../../crates/wg-smoltcp", default-features = false, features = [
+  "software-crypto",
+  "proto-ipv4",
+] }
+smoltcp = { version = "0.13", default-features = false, features = [
+  "medium-ip",
+  "proto-ipv4",
+  "socket-udp",
+  "socket-tcp",
+  "auto-icmp-echo-reply",
+] }
+
+rtic = { version = "2.4", features = ["thumbv8main-backend"] }
+embassy-time = { version = "0.5", features = ["defmt", "defmt-timestamp-uptime"] }
+# Use the executor-agnostic timer queue; the default one expects embassy-executor's
+# waker layout, which is not linked when RTIC owns the scheduler.
+embassy-time-queue-utils = { version = "0.3", features = ["generic-queue-16"] }
+embassy-rp = { version = "0.10", features = [
+  "defmt",
+  "unstable-pac",
+  "time-driver",
+  "critical-section-impl",
+  "rp235xa",
+  "binary-info",
+] }
+embassy-net = { version = "0.9", features = ["defmt", "udp", "dhcpv4", "medium-ethernet"] }
+cyw43 = { version = "0.7", features = ["defmt", "firmware-logs"] }
+cyw43-pio = { version = "0.10", features = ["defmt"] }
+cyw43-firmware = { version = "0.1", features = ["wifi"] }
+
+cortex-m = { version = "0.7", features = ["inline-asm"] }
+cortex-m-rt = "0.7"
+defmt = "1"
+defmt-rtt = "1"
+panic-probe = { version = "1", features = ["print-defmt"] }
+
+[profile.release]
+debug = 2
+lto = true
+opt-level = "s"
