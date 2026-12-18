@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/wg-proto", "crates/wg-smoltcp", "crates/wg-interop", "examples/std-smoltcp"]
-exclude = ["examples/pico2w-embassy", "examples/pico2w-rtic"]
+exclude = ["examples/pico2w-embassy", "examples/pico2w-rtic", "examples/esp32c3-embassy"]
 
 [workspace.package]
 edition = "2024"

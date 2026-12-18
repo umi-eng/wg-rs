@@ -1,0 +1,45 @@
+[package]
+name = "esp32c3-embassy"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+# Runs the crypto benchmarks at boot before joining Wi-Fi.
+bench = []
+
+[dependencies]
+wg-proto = { path = "../../crates/wg-proto", default-features = false, features = [
+  "software-crypto",
+] }
+wg-smoltcp = { path = "../../crates/wg-smoltcp", default-features = false, features = [
+  "software-crypto",
+  "proto-ipv4",
+] }
+smoltcp = { version = "0.13", default-features = false, features = [
+  "medium-ip",
+  "proto-ipv4",
+  "socket-udp",
+  "socket-tcp",
+  "auto-icmp-echo-reply",
+] }
+
+embassy-executor = "0.10"
+embassy-time = "0.5"
+embassy-net = { version = "0.9", features = ["udp", "dhcpv4", "medium-ethernet"] }
+esp-hal = { version = "1.1.2", features = ["esp32c3", "log-04", "unstable"] }
+esp-radio = { version = "0.18.0", features = ["esp32c3", "log-04", "wifi"] }
+esp-rtos = { version = "0.3.0", features = ["esp32c3", "esp-radio", "embassy", "log-04"] }
+esp-alloc = { version = "0.10.0", features = ["esp32c3"] }
+esp-backtrace = { version = "0.19.0", features = ["esp32c3", "panic-handler", "println"] }
+esp-bootloader-esp-idf = { version = "0.5.0", features = ["esp32c3"] }
+esp-println = { version = "0.17.0", features = ["esp32c3", "log-04"] }
+
+log = "0.4"
+static_cell = "2"
+
+[profile.release]
+debug = 2
+lto = true
+opt-level = "s"
