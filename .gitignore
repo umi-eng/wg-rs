@@ -1,3 +1,4 @@
 /target
 /examples/pico2w-embassy/target
 /examples/pico2w-rtic/target
+/examples/esp32c3-embassy/target
