@@ -1,0 +1,85 @@
+name: Changelog
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changelog:
+    name: changelog
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check changelog entries
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+          import sys
+
+          base = os.environ["BASE_SHA"]
+          head = os.environ["HEAD_SHA"]
+
+          def git(*args):
+              return subprocess.run(
+                  ["git", *args], check=True, text=True, capture_output=True
+              ).stdout
+
+          merge_base = git("merge-base", base, head).strip()
+          changed = set(git("diff", "--name-only", f"{merge_base}...{head}").splitlines())
+
+          def unreleased_entries(text):
+              entries = set()
+              in_section = False
+              for line in text.splitlines():
+                  if line.startswith("## "):
+                      in_section = line.strip() == "## [Unreleased]"
+                      continue
+                  if in_section and line.startswith("- "):
+                      entries.add(line.strip())
+              return entries
+
+          failed = False
+          for crate in ("wg-proto", "wg-smoltcp"):
+              prefix = f"crates/{crate}/"
+              changelog = f"{prefix}CHANGELOG.md"
+              crate_changed = any(
+                  path.startswith(prefix) and path != changelog for path in changed
+              )
+              if not crate_changed:
+                  continue
+
+              try:
+                  before = git("show", f"{merge_base}:{changelog}")
+              except subprocess.CalledProcessError:
+                  before = ""
+              try:
+                  after = git("show", f"{head}:{changelog}")
+              except subprocess.CalledProcessError:
+                  after = ""
+
+              added = unreleased_entries(after) - unreleased_entries(before)
+              if not added:
+                  print(
+                      f"::error::{crate} changed without a new entry under "
+                      f"[Unreleased] in {changelog}"
+                  )
+                  failed = True
+              else:
+                  noun = "entry" if len(added) == 1 else "entries"
+                  print(f"{crate}: {len(added)} new changelog {noun}")
+
+          sys.exit(1 if failed else 0)
+          PY

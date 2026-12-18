@@ -1,0 +1,36 @@
+# Changelog
+
+Notable changes are documented here.
+
+Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- `Display` and `core::error::Error` implementations for all error types.
+- `Peer::public_key()` accessor.
+- `RoutingError::InvalidHeaderLength` variant.
+- Documentation for the public API, enforced with `#![warn(missing_docs)]`.
+
+### Changed
+
+- `Peer::public_key` is now private; use `Peer::public_key()`.
+- `PeerTimers::on_data_sent` no longer takes an `is_keepalive` parameter.
+- Expired `previous` and `next` sessions are pruned and their expiry is included in `next_deadline`.
+- Documented the under-load cookie DoS tradeoff.
+
+### Fixed
+
+- Reject IPv4 packets with an IHL below 5 or a total length shorter than the header.
+- Request a rekey instead of failing when a session expires or its nonce is exhausted.
+
+## [0.1.0] - 2026-12-13
+
+### Added
+
+- Initial release.
+
+[Unreleased]: https://github.com/umi-eng/wg-rs/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/umi-eng/wg-rs/releases/tag/v0.1.0
