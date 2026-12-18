@@ -1,31 +1,74 @@
 # Publishing to crates.io
 
-`wg-proto` and `wg-smoltcp` publish in that order: `wg-smoltcp` depends on a
-published `wg-proto`, so `cargo package -p wg-smoltcp` cannot succeed until
-`wg-proto` is on the registry.
+`wg-proto` and `wg-smoltcp` are published by the `Publish` workflow
+(`.github/workflows/publish.yml`) when a `v*` tag is pushed. The workflow uses
+[crates.io Trusted Publishing][trusted-publishing], so no long-lived crates.io
+API token is stored in the repository.
+
+[trusted-publishing]: https://crates.io/docs/trusted-publishing
+
+## One-time bootstrap
+
+crates.io only allows Trusted Publishing to be configured for a crate that
+already exists, so the first release of each crate must be published once with an
+API token. Before doing this, verify the crates.io account email, enable 2FA, add
+the crate owners, and check that `wg-proto` and `wg-smoltcp` are still unclaimed.
+Run `cargo login` with a crates.io API token, then:
 
 ```sh
 cargo publish -p wg-proto --locked
 # wait for the index update, then:
 cargo publish -p wg-smoltcp --locked
-git tag -a v0.1.0 -m "wg-proto 0.1.0, wg-smoltcp 0.1.0"
-git push origin v0.1.0
 ```
 
-Publish from a clean commit; uploaded versions are immutable.
+Then, on crates.io, open each crate's **Settings → Trusted Publishing** and add a
+GitHub publisher with:
 
-## Before
+- Repository owner: `umi-eng`
+- Repository name: `wg-rs`
+- Workflow filename: `publish.yml`
+- Environment: leave blank (or `release` if you add the optional environment
+  below)
 
-- Verify the crates.io account email, enable 2FA, and add the crate owners.
-- Prefer Trusted Publishing over a stored token; if a token is needed, keep it
-  in a `CARGO_REGISTRY_TOKEN` secret.
-- Keep the `version` in `[workspace.dependencies]` in step with
-  `crates/wg-proto/Cargo.toml`.
-- Check `wg-proto` and `wg-smoltcp` are still unclaimed on crates.io.
+After both crates have a trusted publisher, remove any local API token and do not
+add `CARGO_REGISTRY_TOKEN` to the repository secrets.
+
+## Releasing
+
+Both crates are versioned in lockstep: a release tag publishes both, so bump both
+versions even if only one crate changed.
+
+1. Bump `version` in `crates/wg-proto/Cargo.toml`, `crates/wg-smoltcp/Cargo.toml`,
+   and the `wg-proto` entry in `[workspace.dependencies]` together.
+2. Run `cargo check` so `Cargo.lock` picks up the new versions, then commit the
+   version bump and lockfile. Publish from a clean commit; uploaded versions are
+   immutable.
+3. Tag and push:
+
+   ```sh
+   git tag -a v0.1.0 -m "wg-proto 0.1.0, wg-smoltcp 0.1.0"
+   git push origin v0.1.0
+   ```
+
+The workflow verifies that the tag (without the leading `v`) matches both crate
+versions, runs the workspace tests, exchanges the GitHub OIDC token for a
+short-lived crates.io token, and runs:
+
+```sh
+cargo publish --workspace --locked
+```
+
+`cargo publish --workspace` skips `publish = false` packages (`wg-interop` and
+`std-smoltcp`) and publishes in dependency order, waiting for `wg-proto` to
+appear in the index before publishing `wg-smoltcp`.
+
+## Optional: protected environment
+
+For an approval gate, create a GitHub environment named `release` with required
+reviewers, add `environment: release` to the `publish` job, and set the same
+environment name in each crate's Trusted Publishing configuration.
 
 ## After
 
 - Confirm docs.rs builds both crates and both crates.io pages render correctly.
 - Smoke-test consumption: `cargo new /tmp/wg-smoke && cd /tmp/wg-smoke && cargo add wg-proto wg-smoltcp && cargo check`
-- Add a CI `cargo package --workspace --locked` job; it only passes once
-  `wg-proto` is live.

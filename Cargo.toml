@@ -1,14 +1,7 @@
 [workspace]
 resolver = "3"
-members = [
-    "crates/wg-proto",
-    "crates/wg-smoltcp",
-    "crates/wg-interop",
-    "examples/std-smoltcp",
-]
-exclude = [
-    "examples/pico2w-embassy",
-]
+members = ["crates/wg-proto", "crates/wg-smoltcp", "crates/wg-interop", "examples/std-smoltcp"]
+exclude = ["examples/pico2w-embassy", "examples/pico2w-rtic"]
 
 [workspace.package]
 edition = "2024"
@@ -26,4 +19,7 @@ subtle = { version = "2.6", default-features = false }
 zeroize = { version = "1.8", default-features = false }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
 blake2 = { version = "0.11", default-features = false, features = ["zeroize"] }
-x25519-dalek = { version = "3.0", default-features = false, features = ["static_secrets", "zeroize"] }
+x25519-dalek = { version = "3.0", default-features = false, features = [
+  "static_secrets",
+  "zeroize",
+] }

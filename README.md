@@ -81,7 +81,7 @@ buffer-layout and event-loop details.
   - Pluggable `Crypto` trait (`&mut self` for MCU hardware peripheral drivers) with optional `software-crypto` backend
 - `crates/wg-interop`: Userspace `std` UDP mock runner and interoperability tests against `boringtun` and `wireguard-go`
 - `docs/integration.md`: Integration concept for `xarxa` and `smoltcp`
-- `docs/publishing.md`: Checklist for publishing `wg-proto` and `wg-smoltcp` to crates.io
+- `docs/publishing.md`: Release process for publishing `wg-proto` and `wg-smoltcp` to crates.io via Trusted Publishing
 
 ## Features (`wg-proto`)
 
