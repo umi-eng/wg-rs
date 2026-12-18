@@ -115,9 +115,10 @@ cargo check -p wg-proto --target thumbv7em-none-eabihf
 cargo check -p wg-proto --target thumbv6m-none-eabi --no-default-features
 ```
 
-CI (`.github/workflows/ci.yml`) enforces formatting, runs the workspace tests, and runs clippy on both
-stable and the workspace MSRV (`rust-version` in `Cargo.toml`), including the `no_std`
-`--no-default-features` configuration.
+CI (`.github/workflows/ci.yml`) enforces formatting, runs the workspace tests, checks the
+embedded `no_std` targets, and runs clippy on both stable and the workspace MSRV
+(`rust-version` in `Cargo.toml`), including the `no_std` `--no-default-features` configuration.
+The release workflow runs the same checks before publishing.
 
 ### Interoperability tests
 
