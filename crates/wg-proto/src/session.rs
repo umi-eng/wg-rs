@@ -19,14 +19,44 @@ use zerocopy::byteorder::little_endian::U32;
 use zerocopy::byteorder::little_endian::U64;
 use zeroize::Zeroize;
 
+/// Failure while encrypting or decrypting a transport packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionError {
+    /// Output buffer is too small for the transport packet.
     BufferTooSmall,
+    /// The session is past `REJECT_AFTER_TIME`.
     SessionExpired,
+    /// The send counter reached `REJECT_AFTER_MESSAGES`.
     NonceExhausted,
+    /// The packet counter was already seen or is outside the replay window.
     Replay,
+    /// Malformed wire framing.
     Wire(WireError),
+    /// Cryptographic operation failed.
     Crypto(CryptoError),
+}
+
+impl core::fmt::Display for SessionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::BufferTooSmall => f.write_str("buffer too small"),
+            Self::SessionExpired => f.write_str("session expired"),
+            Self::NonceExhausted => f.write_str("nonce exhausted"),
+            Self::Replay => f.write_str("replayed packet"),
+            Self::Wire(e) => write!(f, "wire error: {e}"),
+            Self::Crypto(e) => write!(f, "crypto error: {e}"),
+        }
+    }
+}
+
+impl core::error::Error for SessionError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Wire(e) => Some(e),
+            Self::Crypto(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 impl From<WireError> for SessionError {
@@ -43,13 +73,18 @@ impl From<CryptoError> for SessionError {
 
 /// Transport keypair and per-session anti-replay state.
 pub struct Session<const REPLAY_WORDS: usize = 128> {
+    /// Local receiver index.
     pub local_index: u32,
+    /// Remote receiver index.
     pub remote_index: u32,
     send_key: [u8; 32],
     recv_key: [u8; 32],
+    /// Next outbound transport counter.
     pub send_nonce: u64,
     replay: ReplayFilter<REPLAY_WORDS>,
+    /// Time the session was created.
     pub created_at: Instant,
+    /// Whether this side initiated the handshake.
     pub is_initiator: bool,
 }
 
@@ -61,6 +96,7 @@ impl<const REPLAY_WORDS: usize> Drop for Session<REPLAY_WORDS> {
 }
 
 impl<const REPLAY_WORDS: usize> Session<REPLAY_WORDS> {
+    /// Creates a fresh session with an empty replay filter.
     pub fn new(
         local_index: u32,
         remote_index: u32,
@@ -81,6 +117,7 @@ impl<const REPLAY_WORDS: usize> Session<REPLAY_WORDS> {
         }
     }
 
+    /// Returns `true` once the session is past `REJECT_AFTER_TIME`.
     #[inline]
     pub fn is_expired(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.created_at) >= REJECT_AFTER_TIME

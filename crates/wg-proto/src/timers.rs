@@ -3,38 +3,59 @@
 use crate::time::Duration;
 use crate::time::Instant;
 
+/// Rekey after this many sent transport messages.
 pub const REKEY_AFTER_MESSAGES: u64 = 1 << 60;
+/// Reject transport packets at or above this counter.
 pub const REJECT_AFTER_MESSAGES: u64 = u64::MAX - (1 << 13);
+/// Initiator rekeys after this session age.
 pub const REKEY_AFTER_TIME: Duration = Duration::from_secs(120);
+/// Sessions expire after this age.
 pub const REJECT_AFTER_TIME: Duration = Duration::from_secs(180);
+/// Give up on handshake attempts after this duration.
 pub const REKEY_ATTEMPT_TIME: Duration = Duration::from_secs(90);
+/// Retransmit an unanswered handshake after this delay.
 pub const REKEY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Passive keepalive delay after receiving data.
 pub const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Lifetime of a received cookie.
 pub const COOKIE_LIFETIME: Duration = Duration::from_secs(120);
+/// Maximum age of the cookie secret before rotation.
 pub const COOKIE_SECRET_MAX_AGE: Duration = Duration::from_secs(120);
 
 /// Action requested by [`PeerTimers::poll`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimerAction {
+    /// Send a handshake initiation.
     SendHandshakeInitiation,
+    /// Send an encrypted keepalive.
     SendKeepalive,
+    /// Zero all session keys.
     ZeroKeys,
 }
 
 /// Tracks WireGuard session timers without OS or async runtime coupling.
 #[derive(Debug, Clone, Default)]
 pub struct PeerTimers {
+    /// Time of the last authenticated packet sent.
     pub last_sent_data: Option<Instant>,
+    /// Time of the last authenticated packet received.
     pub last_received_data: Option<Instant>,
+    /// Time the last handshake initiation was sent.
     pub last_handshake_sent: Option<Instant>,
+    /// Start of the current handshake attempt window.
     pub handshake_attempts_started: Option<Instant>,
+    /// Whether a passive keepalive is owed.
     pub need_passive_keepalive: bool,
+    /// Deadline for the passive keepalive.
     pub passive_keepalive_deadline: Option<Instant>,
+    /// Configured persistent keepalive interval.
     pub persistent_keepalive: Option<Duration>,
+    /// Whether a rekey has been requested.
     pub rekey_requested: bool,
 }
 
 impl PeerTimers {
+    /// Creates timer state with the given persistent keepalive interval.
     pub const fn new(persistent_keepalive: Option<Duration>) -> Self {
         Self {
             last_sent_data: None,
@@ -53,6 +74,7 @@ impl PeerTimers {
         *self = Self::new(self.persistent_keepalive);
     }
 
+    /// Records that a handshake initiation was sent.
     pub fn on_handshake_initiated(&mut self, now: Instant) {
         self.last_handshake_sent = Some(now);
         if self.handshake_attempts_started.is_none() {
@@ -61,18 +83,24 @@ impl PeerTimers {
         self.rekey_requested = false;
     }
 
+    /// Clears handshake retransmission state after a session is installed.
     pub fn on_handshake_complete(&mut self) {
         self.last_handshake_sent = None;
         self.handshake_attempts_started = None;
         self.rekey_requested = false;
     }
 
+    /// Records an authenticated packet sent to the peer.
+    ///
+    /// Keepalives count too: if no authenticated reply arrives within
+    /// `KEEPALIVE_TIMEOUT + REKEY_TIMEOUT`, dead-peer detection fires.
     pub fn on_data_sent(&mut self, now: Instant) {
         self.last_sent_data = Some(now);
         self.need_passive_keepalive = false;
         self.passive_keepalive_deadline = None;
     }
 
+    /// Records an authenticated packet received from the peer.
     pub fn on_data_received(&mut self, now: Instant, is_keepalive: bool) {
         self.last_received_data = Some(now);
         if !is_keepalive && !self.need_passive_keepalive {
@@ -81,6 +109,7 @@ impl PeerTimers {
         }
     }
 
+    /// Requests a rekey on the next poll.
     pub fn request_rekey(&mut self) {
         self.rekey_requested = true;
     }

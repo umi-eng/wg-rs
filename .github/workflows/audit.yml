@@ -37,6 +37,9 @@ jobs:
         run: cargo audit --ignore RUSTSEC-2026-0620
 
       # Outside the workspace, with their own lockfiles.
+      - name: Audit esp32c3-embassy example lockfile
+        run: cargo audit --file examples/esp32c3-embassy/Cargo.lock
+
       - name: Audit pico2w-embassy example lockfile
         run: cargo audit --file examples/pico2w-embassy/Cargo.lock
 

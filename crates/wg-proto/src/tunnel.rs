@@ -47,20 +47,66 @@ const UNDER_LOAD_HANDSHAKE_LIMIT: u32 = 8;
 /// Window over which inbound handshakes are counted for automatic under-load detection.
 const UNDER_LOAD_WINDOW: Duration = Duration::from_secs(1);
 
+/// Failure from a [`Tunnel`] operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TunnelError {
+    /// Peer index is out of range.
     InvalidPeerIndex,
+    /// No peer's AllowedIPs match the destination.
     NoRoute,
+    /// Decrypted inner packet source address is not allowed for the peer.
     DisallowedSourceIp,
+    /// Transport or cookie packet references an unknown session index.
     UnknownSession,
+    /// Caller-provided buffer is too small.
     BufferTooSmall,
+    /// A decrypted packet is still staged in the RX buffer.
     RxBufferFull,
+    /// Malformed wire framing.
     Wire(WireError),
+    /// Malformed inner IP packet.
     Routing(RoutingError),
+    /// Handshake processing failed.
     Handshake(HandshakeError),
+    /// Session encryption or decryption failed.
     Session(SessionError),
+    /// Cryptographic operation failed.
     Crypto(CryptoError),
+    /// Randomness source failed.
     Random(RandomError),
+}
+
+impl core::fmt::Display for TunnelError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidPeerIndex => f.write_str("invalid peer index"),
+            Self::NoRoute => f.write_str("no route to peer"),
+            Self::DisallowedSourceIp => f.write_str("disallowed source IP"),
+            Self::UnknownSession => f.write_str("unknown session"),
+            Self::BufferTooSmall => f.write_str("buffer too small"),
+            Self::RxBufferFull => f.write_str("RX buffer full"),
+            Self::Wire(e) => write!(f, "wire error: {e}"),
+            Self::Routing(e) => write!(f, "routing error: {e}"),
+            Self::Handshake(e) => write!(f, "handshake error: {e}"),
+            Self::Session(e) => write!(f, "session error: {e}"),
+            Self::Crypto(e) => write!(f, "crypto error: {e}"),
+            Self::Random(e) => write!(f, "random error: {e}"),
+        }
+    }
+}
+
+impl core::error::Error for TunnelError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Wire(e) => Some(e),
+            Self::Routing(e) => Some(e),
+            Self::Handshake(e) => Some(e),
+            Self::Session(e) => Some(e),
+            Self::Crypto(e) => Some(e),
+            Self::Random(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 impl From<WireError> for TunnelError {
@@ -112,28 +158,55 @@ impl From<CookieError> for TunnelError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncapResult {
     /// Encrypted WireGuard transport packet written to buffer (`0..len`).
-    SendPacket { peer_idx: usize, len: usize, needs_rekey: bool },
+    SendPacket {
+        /// Peer the packet is encrypted for.
+        peer_idx: usize,
+        /// Wire packet length.
+        len: usize,
+        /// Whether the caller should start a rekey.
+        needs_rekey: bool,
+    },
     /// Peer has no active session; caller should initiate a handshake.
-    NeedsHandshake { peer_idx: usize },
+    NeedsHandshake {
+        /// Peer that needs a handshake.
+        peer_idx: usize,
+    },
 }
 
 /// Result of processing an inbound WireGuard UDP payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecapResult {
     /// Decrypted inner IP packet resides in-place at `buf[offset..offset + len]`.
-    InnerPacket { peer_idx: usize, offset: usize, len: usize },
+    InnerPacket {
+        /// Peer that sent the packet.
+        peer_idx: usize,
+        /// Offset of the inner IP packet in the input buffer.
+        offset: usize,
+        /// Length of the inner IP packet.
+        len: usize,
+    },
     /// Valid empty keepalive received.
-    Keepalive { peer_idx: usize },
+    Keepalive {
+        /// Peer that sent the keepalive.
+        peer_idx: usize,
+    },
     /// Control packet processed (e.g., CookieReply); nothing to send.
     Done,
     /// Protocol reply written into `reply_buf[..len]` (HandshakeResponse, CookieReply, or key-confirmation keepalive).
-    SendReply { peer_idx: Option<usize>, len: usize },
+    SendReply {
+        /// Peer that triggered the reply, if known.
+        peer_idx: Option<usize>,
+        /// Length of the reply in `reply_buf`.
+        len: usize,
+    },
 }
 
 /// Timer event emitted by [`Tunnel::poll_timers`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TunnelTimerEvent {
+    /// Peer whose timer fired.
     pub peer_idx: usize,
+    /// Action to perform for the peer.
     pub action: TimerAction,
 }
 
@@ -151,6 +224,7 @@ pub struct Tunnel<'a, C: Crypto, const REPLAY_WORDS: usize = 128> {
 }
 
 impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
+    /// Creates a tunnel with the local static key and peer table.
     pub fn new(
         mut crypto: C,
         local_private: SecretKey,
@@ -172,26 +246,33 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         }
     }
 
+    /// Returns the local static public key.
     pub fn local_public_key(&self) -> PublicKey {
         self.local_public
     }
 
+    /// Returns the configured peers.
     pub fn peers(&self) -> &[Peer<'a, REPLAY_WORDS>] {
         &self.peers
     }
 
+    /// Returns the configured peers mutably.
     pub fn peers_mut(&mut self) -> &mut [Peer<'a, REPLAY_WORDS>] {
         &mut self.peers
     }
 
+    /// Returns the crypto backend mutably.
     pub fn crypto_mut(&mut self) -> &mut C {
         &mut self.crypto
     }
 
     /// Enables or disables MAC2/CookieReply DoS mitigation on incoming handshakes.
     ///
-    /// Mitigation also activates automatically after more than 8 handshakes in
-    /// one second. Call this with `true` when the platform detects pressure
+    /// Mitigation also activates automatically after more than 8 valid-MAC1
+    /// handshakes in one second. Because MAC1 is derived from public keys, an
+    /// attacker can force cookie mode with a burst of valid-MAC1 packets; this
+    /// costs legitimate peers an extra cookie round-trip but prevents expensive
+    /// Curve25519 work. Call this with `true` when the platform detects pressure
     /// earlier (for example, a full handshake queue) so MAC2 is verified before
     /// any Curve25519 work.
     pub fn set_under_load(&mut self, under_load: bool) {
@@ -199,6 +280,9 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
     }
 
     /// Returns whether cookie mitigation is active at `now`.
+    ///
+    /// Automatic detection counts valid-MAC1 handshakes, so an attacker can
+    /// trigger cookie mode; see [`Self::set_under_load`] for the tradeoff.
     pub fn is_under_load(&self, now: Instant) -> bool {
         self.under_load
             || self.handshake_window_start.is_some_and(|start| {
@@ -213,6 +297,10 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
     }
 
     /// Records an inbound handshake and returns whether cookie mitigation applies.
+    ///
+    /// Counts valid-MAC1 handshakes so unauthenticated floods trigger cookie
+    /// mode before any Curve25519 work; see [`Self::set_under_load`] for the
+    /// tradeoff.
     fn note_handshake(&mut self, now: Instant) -> bool {
         let expired = self
             .handshake_window_start
@@ -275,7 +363,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             &mut self.crypto,
             rng,
             &self.local_public,
-            &peer.public_key,
+            &peer.public_key(),
             &peer.static_dh.0,
             &peer.mac1_key,
             &mut peer.cookie,
@@ -452,7 +540,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         let peer_idx = self
             .peers
             .iter()
-            .position(|p| p.public_key == parsed.remote_static)
+            .position(|p| p.public_key() == parsed.remote_static)
             .ok_or(TunnelError::Handshake(HandshakeError::UnknownPeer))?;
 
         let local_index = self.alloc_index(rng)?;
@@ -654,6 +742,10 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
     }
 
     /// Polls all peers' timers and returns the first due action at `now`.
+    ///
+    /// Only one event is returned per call. Act on the event (initiate the
+    /// handshake or send the keepalive) and call again until `None` to drain
+    /// all due events across peers.
     pub fn poll_timers(&mut self, now: Instant) -> Option<TunnelTimerEvent> {
         for (peer_idx, peer) in self.peers.iter_mut().enumerate() {
             if let Some(action) = peer.poll_timers(now) {
@@ -852,7 +944,7 @@ mod tests {
         assert_eq!(tun.local_public_key(), pub_a);
         assert_eq!(tun.peers().len(), 2);
         assert_eq!(tun.peers_mut().len(), 2);
-        assert_eq!(tun.peers()[1].public_key, PublicKey(crypto.public_key(&PRIVATE_C)));
+        assert_eq!(tun.peers()[1].public_key(), PublicKey(crypto.public_key(&PRIVATE_C)));
 
         // The longest matching prefix wins across peers.
         assert_eq!(tun.route_peer(IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3))), Some(1));
@@ -1924,6 +2016,47 @@ mod tests {
             tun_a.poll_timers(t(10)),
             Some(TunnelTimerEvent { peer_idx: 0, action: TimerAction::SendHandshakeInitiation })
         );
+    }
+
+    #[test]
+    fn poll_timers_drains_multiple_peers() {
+        let mut crypto = SoftwareCrypto;
+        let priv_a = SecretKey::from(PRIVATE_A);
+        let mut allowed_0 = all_ips();
+        let mut allowed_1 = all_ips();
+        let mut peers = [
+            make_peer(
+                &mut crypto,
+                &priv_a,
+                &PRIVATE_B,
+                &mut allowed_0,
+                Some(Duration::from_secs(25)),
+            ),
+            make_peer(
+                &mut crypto,
+                &priv_a,
+                &PRIVATE_C,
+                &mut allowed_1,
+                Some(Duration::from_secs(25)),
+            ),
+        ];
+        let mut tun: Tunnel<'_, SoftwareCrypto, 4> =
+            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers));
+        let mut rng = StepRng(60);
+        let now = t(10);
+        let mut init = [0u8; HANDSHAKE_INIT_SIZE];
+
+        let first = tun.poll_timers(now).unwrap();
+        assert_eq!(first.peer_idx, 0);
+        assert_eq!(first.action, TimerAction::SendHandshakeInitiation);
+        tun.initiate_handshake(0, now, tai(1, 0), &mut rng, &mut init).unwrap();
+
+        let second = tun.poll_timers(now).unwrap();
+        assert_eq!(second.peer_idx, 1);
+        assert_eq!(second.action, TimerAction::SendHandshakeInitiation);
+        tun.initiate_handshake(1, now, tai(2, 0), &mut rng, &mut init).unwrap();
+
+        assert_eq!(tun.poll_timers(now), None);
     }
 
     #[test]

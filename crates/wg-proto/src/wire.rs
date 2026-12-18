@@ -8,32 +8,66 @@ use zerocopy::Unaligned;
 use zerocopy::byteorder::little_endian::U32;
 use zerocopy::byteorder::little_endian::U64;
 
+/// WireGuard message type 1 (Handshake Initiation).
 pub const MSG_HANDSHAKE_INITIATION: u8 = 1;
+/// WireGuard message type 2 (Handshake Response).
 pub const MSG_HANDSHAKE_RESPONSE: u8 = 2;
+/// WireGuard message type 3 (Cookie Reply).
 pub const MSG_COOKIE_REPLY: u8 = 3;
+/// WireGuard message type 4 (Transport Data).
 pub const MSG_TRANSPORT_DATA: u8 = 4;
 
+/// Size of a Handshake Initiation message.
 pub const HANDSHAKE_INIT_SIZE: usize = 148;
+/// Size of a Handshake Response message.
 pub const HANDSHAKE_RESP_SIZE: usize = 92;
+/// Size of a Cookie Reply message.
 pub const COOKIE_REPLY_SIZE: usize = 64;
+/// Size of the Transport Data header.
 pub const TRANSPORT_HEADER_SIZE: usize = 16;
+/// Size of the Poly1305 authentication tag.
 pub const AEAD_TAG_SIZE: usize = 16;
+/// Transport header plus authentication tag.
 pub const TRANSPORT_OVERHEAD: usize = TRANSPORT_HEADER_SIZE + AEAD_TAG_SIZE;
+/// Transport plaintext padding alignment.
 pub const PADDING_MULTIPLE: usize = 16;
 
+/// Failure while parsing or framing a WireGuard packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireError {
+    /// Packet is shorter than the minimum framing requires.
     TooShort,
+    /// Packet length does not match the message type.
     InvalidLength,
+    /// Message type byte is not a known WireGuard message type.
     InvalidMessageType(u8),
+    /// Reserved header bytes are not zero.
     NonZeroReserved,
 }
 
+impl core::fmt::Display for WireError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TooShort => f.write_str("packet too short"),
+            Self::InvalidLength => f.write_str("invalid packet length"),
+            Self::InvalidMessageType(t) => write!(f, "invalid message type {t}"),
+            Self::NonZeroReserved => f.write_str("non-zero reserved bytes"),
+        }
+    }
+}
+
+impl core::error::Error for WireError {}
+
+/// Classified WireGuard packet kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacketKind {
+    /// Handshake Initiation.
     HandshakeInitiation,
+    /// Handshake Response.
     HandshakeResponse,
+    /// Cookie Reply.
     CookieReply,
+    /// Transport Data.
     TransportData,
 }
 
@@ -41,13 +75,21 @@ pub enum PacketKind {
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 pub struct HandshakeInitiation {
+    /// Message type byte.
     pub msg_type: u8,
+    /// Reserved bytes (must be zero).
     pub reserved: [u8; 3],
+    /// Initiator's sender index.
     pub sender_index: U32,
+    /// Initiator's ephemeral public key.
     pub unencrypted_ephemeral: [u8; 32],
+    /// Encrypted initiator static public key.
     pub encrypted_static: [u8; 48],
+    /// Encrypted TAI64N timestamp.
     pub encrypted_timestamp: [u8; 28],
+    /// MAC1 authentication tag.
     pub mac1: [u8; 16],
+    /// MAC2 cookie authentication tag.
     pub mac2: [u8; 16],
 }
 
@@ -55,13 +97,21 @@ pub struct HandshakeInitiation {
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 pub struct HandshakeResponse {
+    /// Message type byte.
     pub msg_type: u8,
+    /// Reserved bytes (must be zero).
     pub reserved: [u8; 3],
+    /// Responder's sender index.
     pub sender_index: U32,
+    /// Initiator's sender index.
     pub receiver_index: U32,
+    /// Responder's ephemeral public key.
     pub unencrypted_ephemeral: [u8; 32],
+    /// Encrypted empty payload.
     pub encrypted_nothing: [u8; 16],
+    /// MAC1 authentication tag.
     pub mac1: [u8; 16],
+    /// MAC2 cookie authentication tag.
     pub mac2: [u8; 16],
 }
 
@@ -69,10 +119,15 @@ pub struct HandshakeResponse {
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 pub struct CookieReply {
+    /// Message type byte.
     pub msg_type: u8,
+    /// Reserved bytes (must be zero).
     pub reserved: [u8; 3],
+    /// Sender index of the handshake being answered.
     pub receiver_index: U32,
+    /// XChaCha20-Poly1305 nonce.
     pub nonce: [u8; 24],
+    /// Encrypted cookie and authentication tag.
     pub encrypted_cookie: [u8; 32],
 }
 
@@ -80,9 +135,13 @@ pub struct CookieReply {
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 pub struct TransportHeader {
+    /// Message type byte.
     pub msg_type: u8,
+    /// Reserved bytes (must be zero).
     pub reserved: [u8; 3],
+    /// Receiver index of the target session.
     pub receiver_index: U32,
+    /// Transport message counter.
     pub counter: U64,
 }
 
@@ -94,6 +153,7 @@ const _: () = {
 };
 
 impl HandshakeInitiation {
+    /// Parses and validates a Handshake Initiation message.
     pub fn from_bytes(buf: &[u8]) -> Result<&Self, WireError> {
         if buf.len() != HANDSHAKE_INIT_SIZE {
             return Err(WireError::InvalidLength);
@@ -108,6 +168,7 @@ impl HandshakeInitiation {
         Ok(msg)
     }
 
+    /// Returns a mutable view over the first 148 bytes of `buf`.
     pub fn from_bytes_mut(buf: &mut [u8]) -> Result<&mut Self, WireError> {
         if buf.len() < HANDSHAKE_INIT_SIZE {
             return Err(WireError::TooShort);
@@ -128,6 +189,7 @@ impl HandshakeInitiation {
 }
 
 impl HandshakeResponse {
+    /// Parses and validates a Handshake Response message.
     pub fn from_bytes(buf: &[u8]) -> Result<&Self, WireError> {
         if buf.len() != HANDSHAKE_RESP_SIZE {
             return Err(WireError::InvalidLength);
@@ -142,6 +204,7 @@ impl HandshakeResponse {
         Ok(msg)
     }
 
+    /// Returns a mutable view over the first 92 bytes of `buf`.
     pub fn from_bytes_mut(buf: &mut [u8]) -> Result<&mut Self, WireError> {
         if buf.len() < HANDSHAKE_RESP_SIZE {
             return Err(WireError::TooShort);
@@ -162,6 +225,7 @@ impl HandshakeResponse {
 }
 
 impl CookieReply {
+    /// Parses and validates a Cookie Reply message.
     pub fn from_bytes(buf: &[u8]) -> Result<&Self, WireError> {
         if buf.len() != COOKIE_REPLY_SIZE {
             return Err(WireError::InvalidLength);
@@ -176,6 +240,7 @@ impl CookieReply {
         Ok(msg)
     }
 
+    /// Returns a mutable view over the first 64 bytes of `buf`.
     pub fn from_bytes_mut(buf: &mut [u8]) -> Result<&mut Self, WireError> {
         if buf.len() < COOKIE_REPLY_SIZE {
             return Err(WireError::TooShort);
@@ -186,6 +251,7 @@ impl CookieReply {
 }
 
 impl TransportHeader {
+    /// Parses and validates a Transport Data header.
     pub fn parse(buf: &[u8]) -> Result<&Self, WireError> {
         if buf.len() < TRANSPORT_OVERHEAD {
             return Err(WireError::TooShort);
@@ -200,6 +266,7 @@ impl TransportHeader {
         Ok(hdr)
     }
 
+    /// Splits `buf` into a mutable header and the remaining body.
     pub fn split_mut(buf: &mut [u8]) -> Result<(&mut Self, &mut [u8]), WireError> {
         if buf.len() < TRANSPORT_OVERHEAD {
             return Err(WireError::TooShort);
