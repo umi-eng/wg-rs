@@ -154,6 +154,8 @@ impl<const REPLAY_WORDS: usize> Session<REPLAY_WORDS> {
 
         let body_len = buf.len() - TRANSPORT_HEADER_SIZE;
         let ciphertext_len = body_len - AEAD_TAG_SIZE;
+        // Accept unaligned ciphertext lengths: some implementations omit the
+        // 16-byte padding, and the AEAD tag still authenticates the packet.
         let (ciphertext, tag_slice) = buf[TRANSPORT_HEADER_SIZE..].split_at_mut(ciphertext_len);
         let mut tag = [0u8; AEAD_TAG_SIZE];
         tag.copy_from_slice(tag_slice);
