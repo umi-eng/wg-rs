@@ -11,6 +11,8 @@ pub enum RoutingError {
     PacketTooShort,
     /// IP version nibble is not 4 or 6.
     UnknownIpVersion(u8),
+    /// IPv4 IHL is smaller than 5 (20 bytes).
+    InvalidHeaderLength,
     /// IP total length is inconsistent with the header or buffer.
     InvalidTotalLength,
 }
@@ -20,6 +22,7 @@ impl core::fmt::Display for RoutingError {
         match self {
             Self::PacketTooShort => f.write_str("packet too short"),
             Self::UnknownIpVersion(v) => write!(f, "unknown IP version {v}"),
+            Self::InvalidHeaderLength => f.write_str("invalid IPv4 header length"),
             Self::InvalidTotalLength => f.write_str("invalid IP total length"),
         }
     }
@@ -118,8 +121,12 @@ pub fn parse_inner_ip(buf: &[u8]) -> Result<InnerIpHeader, RoutingError> {
             if buf.len() < 20 {
                 return Err(RoutingError::PacketTooShort);
             }
+            let ihl = ((buf[0] & 0x0f) as usize) * 4;
+            if ihl < 20 {
+                return Err(RoutingError::InvalidHeaderLength);
+            }
             let total_len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
-            if total_len < 20 || total_len > buf.len() {
+            if total_len < ihl || total_len > buf.len() {
                 return Err(RoutingError::InvalidTotalLength);
             }
             let src = Ipv4Addr::new(buf[12], buf[13], buf[14], buf[15]);
@@ -282,6 +289,19 @@ mod tests {
         assert_eq!(parse_inner_ip(&ipv4_total(19)).err(), Some(RoutingError::InvalidTotalLength));
         // The IP total length must not exceed the actual buffer.
         assert_eq!(parse_inner_ip(&ipv4_total(41)).err(), Some(RoutingError::InvalidTotalLength));
+
+        // IPv4 IHL must be at least 5 words and fit within total_len.
+        let mut bad_ihl = v4;
+        bad_ihl[0] = 0x44;
+        assert_eq!(parse_inner_ip(&bad_ihl).err(), Some(RoutingError::InvalidHeaderLength));
+        let mut short_total = v4;
+        short_total[0] = 0x46;
+        short_total[2..4].copy_from_slice(&20u16.to_be_bytes());
+        assert_eq!(parse_inner_ip(&short_total).err(), Some(RoutingError::InvalidTotalLength));
+        let mut valid_ihl = v4;
+        valid_ihl[0] = 0x46;
+        valid_ihl[2..4].copy_from_slice(&24u16.to_be_bytes());
+        assert_eq!(parse_inner_ip(&valid_ihl).unwrap().total_len, 24);
 
         let v6 = ipv6_payload_len(24);
         assert_eq!(parse_inner_ip(&v6[..39]).err(), Some(RoutingError::PacketTooShort));
