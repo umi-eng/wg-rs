@@ -26,3 +26,6 @@ std = ["alloc", "wg-proto/std", "smoltcp/std"]
 wg-proto.workspace = true
 smoltcp = { workspace = true, features = ["medium-ip", "socket-udp"] }
 zeroize.workspace = true
+
+[dev-dependencies]
+smoltcp = { workspace = true, features = ["medium-ip", "proto-ipv4", "auto-icmp-echo-reply"] }

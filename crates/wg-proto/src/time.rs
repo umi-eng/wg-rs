@@ -2,15 +2,23 @@
 
 /// Monotonic timestamp in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct Instant(pub u64);
+pub struct Instant(
+    /// Milliseconds since an arbitrary monotonic epoch.
+    pub u64,
+);
 
 /// Duration in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct Duration(pub u64);
+pub struct Duration(
+    /// Milliseconds.
+    pub u64,
+);
 
 impl Duration {
+    /// Zero duration.
     pub const ZERO: Self = Self(0);
 
+    /// Creates a duration from milliseconds.
     #[inline]
     pub const fn from_millis(ms: u64) -> Self {
         Self(ms)
@@ -22,11 +30,13 @@ impl Duration {
         Self(secs.saturating_mul(1_000))
     }
 
+    /// Returns the duration in milliseconds.
     #[inline]
     pub const fn as_millis(self) -> u64 {
         self.0
     }
 
+    /// Returns the duration in whole seconds.
     #[inline]
     pub const fn as_secs(self) -> u64 {
         self.0 / 1_000
@@ -54,6 +64,7 @@ impl TryFrom<core::time::Duration> for Duration {
 }
 
 impl Instant {
+    /// Creates an instant from milliseconds.
     #[inline]
     pub const fn from_millis(ms: u64) -> Self {
         Self(ms)
@@ -65,16 +76,19 @@ impl Instant {
         Self(secs.saturating_mul(1_000))
     }
 
+    /// Returns the instant in milliseconds.
     #[inline]
     pub const fn as_millis(self) -> u64 {
         self.0
     }
 
+    /// Adds `dur`, saturating at `u64::MAX`.
     #[inline]
     pub const fn saturating_add(self, dur: Duration) -> Self {
         Self(self.0.saturating_add(dur.0))
     }
 
+    /// Returns the elapsed time since `earlier`, saturating at zero.
     #[inline]
     pub const fn saturating_duration_since(self, earlier: Self) -> Duration {
         Duration(self.0.saturating_sub(earlier.0))
@@ -83,12 +97,16 @@ impl Instant {
 
 /// 12-byte big-endian TAI64N timestamp used to prevent handshake initiation replays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Tai64n(pub [u8; 12]);
+pub struct Tai64n(
+    /// Raw big-endian TAI64N bytes.
+    pub [u8; 12],
+);
 
 /// `2^62 + 10` (TAI offset at Unix epoch).
 const TAI64_EPOCH_OFFSET: u64 = 0x4000_0000_0000_000a;
 
 impl Tai64n {
+    /// Zero timestamp, older than any real TAI64N value.
     pub const ZERO: Self = Self([0u8; 12]);
 
     /// Constructs a TAI64N timestamp from Unix seconds and sub-second nanoseconds.
@@ -105,6 +123,7 @@ impl Tai64n {
         self.0 > other.0
     }
 
+    /// Returns the raw 12-byte timestamp.
     #[inline]
     pub const fn as_bytes(&self) -> &[u8; 12] {
         &self.0

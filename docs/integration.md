@@ -42,7 +42,7 @@ A WireGuard transport packet adds 16 bytes before the inner IP packet (`Transpor
    - `SendReply`: immediately transmit the control packet back to the sender endpoint on the outer UDP socket.
    - `InnerPacket`: adjust packet slice to `offset..offset + len` and push the owned packet handle into `WgDevice`'s RX queue for `xarxa` to dispatch to inner sockets.
    - Track peer endpoint roaming by updating the peer's `SocketAddr` only after authentication succeeds (`Some(peer_idx)`).
-5. **Timers:** combine `Tunnel::next_deadline()` with `xarxa`'s `poll_delay()` to wake the task on the earliest deadline; call `Tunnel::poll_timers(now)` and dispatch `SendHandshakeInitiation` / `SendKeepalive`.
+5. **Timers:** combine `Tunnel::next_deadline()` with `xarxa`'s `poll_delay()` to wake the task on the earliest deadline; call `Tunnel::poll_timers(now)` in a loop until `None`, dispatching `SendHandshakeInitiation` / `SendKeepalive` for each event.
 
 ## `smoltcp` Integration
 
@@ -52,8 +52,8 @@ Because `smoltcp::iface::Interface` is single-interface, a WireGuard tunnel requ
 - **Inner `Interface`:** owns a `WgDevice` implementing `smoltcp::phy::Device` with `Medium::Ip` and `max_transmission_unit = outer_mtu - 60` (IPv4) or `outer_mtu - 80` (IPv6).
 - **Driver loop (`poll`):**
   1. Poll the outer interface and drain its UDP socket into `Tunnel::decapsulate_in_place`, queueing decrypted inner packets (or staging a single RX buffer) for `WgDevice::receive`.
-  2. Poll the inner interface; `WgDevice::transmit` provides a `TxToken` backed by a staging buffer with 16 B headroom, calls `Tunnel::encapsulate_in_place`, and writes the result to the outer UDP socket.
-  3. Poll `Tunnel::poll_timers(now)` and re-poll the outer interface if control packets or keepalives were queued.
+  2. Poll the inner interface; `WgDevice::transmit` provides a `TxToken` backed by a staging buffer with 16 B headroom, calls `Tunnel::encapsulate_in_place`, and writes the result to the outer UDP socket. Drain `take_tx` after every poll; while a packet is staged, `WgDevice::receive` refuses ingress so a reply cannot overwrite it.
+  3. Poll `Tunnel::poll_timers(now)` until `None` and re-poll the outer interface if control packets or keepalives were queued.
   4. Sleep until `min(outer.poll_delay, inner.poll_delay, tunnel.next_deadline)`.
 
 ## Hardware Crypto & Embedded Considerations
