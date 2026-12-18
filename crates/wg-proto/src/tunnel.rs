@@ -268,8 +268,11 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
 
     /// Enables or disables MAC2/CookieReply DoS mitigation on incoming handshakes.
     ///
-    /// Mitigation also activates automatically after more than 8 handshakes in
-    /// one second. Call this with `true` when the platform detects pressure
+    /// Mitigation also activates automatically after more than 8 valid-MAC1
+    /// handshakes in one second. Because MAC1 is derived from public keys, an
+    /// attacker can force cookie mode with a burst of valid-MAC1 packets; this
+    /// costs legitimate peers an extra cookie round-trip but prevents expensive
+    /// Curve25519 work. Call this with `true` when the platform detects pressure
     /// earlier (for example, a full handshake queue) so MAC2 is verified before
     /// any Curve25519 work.
     pub fn set_under_load(&mut self, under_load: bool) {
@@ -277,6 +280,9 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
     }
 
     /// Returns whether cookie mitigation is active at `now`.
+    ///
+    /// Automatic detection counts valid-MAC1 handshakes, so an attacker can
+    /// trigger cookie mode; see [`Self::set_under_load`] for the tradeoff.
     pub fn is_under_load(&self, now: Instant) -> bool {
         self.under_load
             || self.handshake_window_start.is_some_and(|start| {
@@ -291,6 +297,10 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
     }
 
     /// Records an inbound handshake and returns whether cookie mitigation applies.
+    ///
+    /// Counts valid-MAC1 handshakes so unauthenticated floods trigger cookie
+    /// mode before any Curve25519 work; see [`Self::set_under_load`] for the
+    /// tradeoff.
     fn note_handshake(&mut self, now: Instant) -> bool {
         let expired = self
             .handshake_window_start

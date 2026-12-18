@@ -93,10 +93,17 @@ buffer-layout and event-loop details.
 ## DoS mitigation
 
 `Tunnel` verifies MAC1 on every handshake and enables MAC2 cookie verification
-automatically after more than 8 handshakes in one second. Call
+automatically after more than 8 valid-MAC1 handshakes in one second. Call
 `Tunnel::set_under_load(true)` when the platform detects pressure earlier (for
 example, a full handshake queue), and `Tunnel::is_under_load(now)` to observe
 the current state.
+
+Automatic detection counts valid-MAC1 handshakes because MAC2 is only checked
+once cookie mode is active. Since MAC1 is derived from public keys, an attacker
+can force cookie mode with a burst of valid-MAC1 packets. That costs legitimate
+peers an extra cookie round-trip, but it prevents unauthenticated packets from
+forcing expensive Curve25519 work. Platforms that can observe queue pressure
+should use `set_under_load` to trigger mitigation before the automatic threshold.
 
 ## Verification
 
