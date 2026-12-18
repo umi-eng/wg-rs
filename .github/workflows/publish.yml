@@ -1,0 +1,58 @@
+name: Publish
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+# Uploaded versions are immutable, so never cancel an in-flight publish.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    name: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # Required to exchange the GitHub OIDC token for a crates.io token.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: Swatinem/rust-cache@v2
+
+      # A tag like `v0.1.0` must match both published crate versions.
+      - name: Verify tag matches crate versions
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          metadata="$(cargo metadata --locked --no-deps --format-version 1)"
+          proto="$(echo "$metadata" | jq -r '.packages[] | select(.name == "wg-proto") | .version')"
+          smoltcp="$(echo "$metadata" | jq -r '.packages[] | select(.name == "wg-smoltcp") | .version')"
+          if [ "$tag" != "$proto" ] || [ "$tag" != "$smoltcp" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match wg-proto ${proto} and wg-smoltcp ${smoltcp}"
+            exit 1
+          fi
+
+      - name: Test workspace
+        run: cargo test --workspace --all-features --locked
+
+      # Trusted Publishing: no long-lived crates.io token is stored in the repo.
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      # Publishes wg-proto, waits for it to appear in the index, then publishes
+      # wg-smoltcp. Packages with `publish = false` are skipped.
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --workspace --locked
