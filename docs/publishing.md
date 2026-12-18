@@ -51,8 +51,9 @@ versions even if only one crate changed.
    ```
 
 The workflow verifies that the tag (without the leading `v`) matches both crate
-versions, runs the workspace tests, exchanges the GitHub OIDC token for a
-short-lived crates.io token, and runs:
+versions, runs the same checks as CI (formatting, workspace tests, `no_std`
+target checks, `wireguard-go` interop, and clippy), exchanges the GitHub OIDC
+token for a short-lived crates.io token, and runs:
 
 ```sh
 cargo publish --workspace --locked

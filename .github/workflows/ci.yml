@@ -46,6 +46,27 @@ jobs:
       - name: Test workspace
         run: cargo test --workspace --all-features --locked
 
+  no-std:
+    name: no_std
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install embedded targets
+        run: rustup target add thumbv7em-none-eabihf thumbv6m-none-eabi
+
+      - name: Check wg-proto (no_std, default features off)
+        run: cargo check -p wg-proto --no-default-features --locked
+
+      - name: Check wg-proto (thumbv7em-none-eabihf)
+        run: cargo check -p wg-proto --target thumbv7em-none-eabihf --locked
+
+      - name: Check wg-proto (thumbv6m-none-eabi, no default features)
+        run: cargo check -p wg-proto --target thumbv6m-none-eabi --no-default-features --locked
+
   interop-wireguard-go:
     name: interop (wireguard-go)
     runs-on: ubuntu-latest

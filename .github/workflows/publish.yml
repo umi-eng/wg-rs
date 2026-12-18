@@ -17,8 +17,127 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  rustfmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # `imports_granularity` in rustfmt.toml is nightly-only; on stable rustfmt
+      # skips it with a warning, so the check is pinned to a nightly. Bump the
+      # date below together with a reformat when adopting a newer nightly.
+      - name: Install nightly rustfmt
+        run: >-
+          rustup toolchain install nightly-2026-11-02
+          --profile minimal --component rustfmt --no-self-update
+
+      - name: Check formatting
+        run: cargo +nightly-2026-11-02 fmt --all --check
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Test workspace
+        run: cargo test --workspace --all-features --locked
+
+  no-std:
+    name: no_std
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install embedded targets
+        run: rustup target add thumbv7em-none-eabihf thumbv6m-none-eabi
+
+      - name: Check wg-proto (no_std, default features off)
+        run: cargo check -p wg-proto --no-default-features --locked
+
+      - name: Check wg-proto (thumbv7em-none-eabihf)
+        run: cargo check -p wg-proto --target thumbv7em-none-eabihf --locked
+
+      - name: Check wg-proto (thumbv6m-none-eabi, no default features)
+        run: cargo check -p wg-proto --target thumbv6m-none-eabi --no-default-features --locked
+
+  interop-wireguard-go:
+    name: interop (wireguard-go)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: crates/wg-interop/wireguard-go/go.mod
+          cache-dependency-path: crates/wg-interop/wireguard-go/go.sum
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Vet wireguard-go harness
+        working-directory: crates/wg-interop/wireguard-go
+        run: go vet ./...
+
+      - name: Build wireguard-go harness
+        working-directory: crates/wg-interop/wireguard-go
+        env:
+          CGO_ENABLED: "0"
+        run: go build -o "${{ runner.temp }}/wg-go-harness" .
+
+      - name: Run wireguard-go interop tests
+        env:
+          WG_GO_HARNESS: ${{ runner.temp }}/wg-go-harness
+        run: cargo test -p wg-interop --test interop_wireguard_go --locked
+
+  clippy:
+    name: clippy (${{ matrix.rust }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # `stable`, plus the MSRV of the crates that uphold it (`rust-version`
+        # in Cargo.toml). The smoltcp crates need 1.91 and are excluded there.
+        include:
+          - rust: stable
+            exclude: ""
+          - rust: "1.88"
+            exclude: "--exclude wg-smoltcp --exclude std-smoltcp"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust ${{ matrix.rust }}
+        run: >-
+          rustup toolchain install ${{ matrix.rust }}
+          --profile minimal --component clippy --no-self-update
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Clippy (all features)
+        run: >-
+          cargo +${{ matrix.rust }} clippy
+          --workspace --all-targets --all-features --locked
+          ${{ matrix.exclude }} -- -D warnings
+
+      - name: Clippy (no_std, default features off)
+        run: >-
+          cargo +${{ matrix.rust }} clippy -p wg-proto
+          --all-targets --no-default-features --locked -- -D warnings
+
   publish:
     name: publish
+    needs:
+      - rustfmt
+      - test
+      - no-std
+      - interop-wireguard-go
+      - clippy
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -41,9 +160,6 @@ jobs:
             echo "::error::Tag ${GITHUB_REF_NAME} does not match wg-proto ${proto} and wg-smoltcp ${smoltcp}"
             exit 1
           fi
-
-      - name: Test workspace
-        run: cargo test --workspace --all-features --locked
 
       # Trusted Publishing: no long-lived crates.io token is stored in the repo.
       - name: Authenticate with crates.io
