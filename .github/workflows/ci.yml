@@ -67,6 +67,15 @@ jobs:
       - name: Check wg-proto (thumbv6m-none-eabi, no default features)
         run: cargo check -p wg-proto --target thumbv6m-none-eabi --no-default-features --locked
 
+      - name: Check wg-xarxa (no_std, default features off)
+        run: cargo check -p wg-xarxa --no-default-features --locked
+
+      - name: Check wg-xarxa (thumbv7em-none-eabihf)
+        run: cargo check -p wg-xarxa --target thumbv7em-none-eabihf --locked
+
+      - name: Check wg-xarxa (thumbv6m-none-eabi, no default features)
+        run: cargo check -p wg-xarxa --target thumbv6m-none-eabi --no-default-features --locked
+
   interop-wireguard-go:
     name: interop (wireguard-go)
     runs-on: ubuntu-latest
@@ -103,12 +112,13 @@ jobs:
       fail-fast: false
       matrix:
         # `stable`, plus the MSRV of the crates that uphold it (`rust-version`
-        # in Cargo.toml). The smoltcp crates need 1.91 and are excluded there.
+        # in Cargo.toml). The smoltcp crates need 1.91 and wg-xarxa needs 1.92;
+        # they are excluded there.
         include:
           - rust: stable
             exclude: ""
           - rust: "1.88"
-            exclude: "--exclude wg-smoltcp --exclude std-smoltcp"
+            exclude: "--exclude wg-smoltcp --exclude wg-xarxa --exclude std-smoltcp"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

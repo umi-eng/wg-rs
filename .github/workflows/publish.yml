@@ -67,6 +67,15 @@ jobs:
       - name: Check wg-proto (thumbv6m-none-eabi, no default features)
         run: cargo check -p wg-proto --target thumbv6m-none-eabi --no-default-features --locked
 
+      - name: Check wg-xarxa (no_std, default features off)
+        run: cargo check -p wg-xarxa --no-default-features --locked
+
+      - name: Check wg-xarxa (thumbv7em-none-eabihf)
+        run: cargo check -p wg-xarxa --target thumbv7em-none-eabihf --locked
+
+      - name: Check wg-xarxa (thumbv6m-none-eabi, no default features)
+        run: cargo check -p wg-xarxa --target thumbv6m-none-eabi --no-default-features --locked
+
   interop-wireguard-go:
     name: interop (wireguard-go)
     runs-on: ubuntu-latest
@@ -103,12 +112,13 @@ jobs:
       fail-fast: false
       matrix:
         # `stable`, plus the MSRV of the crates that uphold it (`rust-version`
-        # in Cargo.toml). The smoltcp crates need 1.91 and are excluded there.
+        # in Cargo.toml). The smoltcp crates need 1.91 and wg-xarxa needs 1.92;
+        # they are excluded there.
         include:
           - rust: stable
             exclude: ""
           - rust: "1.88"
-            exclude: "--exclude wg-smoltcp --exclude std-smoltcp"
+            exclude: "--exclude wg-smoltcp --exclude wg-xarxa --exclude std-smoltcp"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -149,15 +159,16 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # A tag like `v0.1.0` must match both published crate versions.
+      # A tag like `v0.1.0` must match all published crate versions.
       - name: Verify tag matches crate versions
         run: |
           tag="${GITHUB_REF_NAME#v}"
           metadata="$(cargo metadata --locked --no-deps --format-version 1)"
           proto="$(echo "$metadata" | jq -r '.packages[] | select(.name == "wg-proto") | .version')"
           smoltcp="$(echo "$metadata" | jq -r '.packages[] | select(.name == "wg-smoltcp") | .version')"
-          if [ "$tag" != "$proto" ] || [ "$tag" != "$smoltcp" ]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match wg-proto ${proto} and wg-smoltcp ${smoltcp}"
+          xarxa="$(echo "$metadata" | jq -r '.packages[] | select(.name == "wg-xarxa") | .version')"
+          if [ "$tag" != "$proto" ] || [ "$tag" != "$smoltcp" ] || [ "$tag" != "$xarxa" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match wg-proto ${proto}, wg-smoltcp ${smoltcp}, and wg-xarxa ${xarxa}"
             exit 1
           fi
 
@@ -167,7 +178,7 @@ jobs:
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
       # Publishes wg-proto, waits for it to appear in the index, then publishes
-      # wg-smoltcp. Packages with `publish = false` are skipped.
+      # wg-smoltcp and wg-xarxa. Packages with `publish = false` are skipped.
       - name: Publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

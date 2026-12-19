@@ -52,7 +52,7 @@ jobs:
               return entries
 
           failed = False
-          for crate in ("wg-proto", "wg-smoltcp"):
+          for crate in ("wg-proto", "wg-smoltcp", "wg-xarxa"):
               prefix = f"crates/{crate}/"
               changelog = f"{prefix}CHANGELOG.md"
               crate_changed = any(
