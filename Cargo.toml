@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/wg-proto", "crates/wg-smoltcp", "crates/wg-interop", "examples/std-smoltcp"]
+members = [
+  "crates/wg-proto",
+  "crates/wg-smoltcp",
+  "crates/wg-xarxa",
+  "crates/wg-interop",
+  "examples/std-smoltcp",
+]
 exclude = ["examples/pico2w-embassy", "examples/pico2w-rtic", "examples/esp32c3-embassy"]
 
 [workspace.package]
@@ -12,7 +18,10 @@ rust-version = "1.88"
 [workspace.dependencies]
 wg-proto = { version = "0.1.0", path = "crates/wg-proto", default-features = false }
 wg-smoltcp = { path = "crates/wg-smoltcp", default-features = false }
+wg-xarxa = { path = "crates/wg-xarxa", default-features = false }
 smoltcp = { version = "0.13", default-features = false }
+xarxa = { version = "0.15", default-features = false }
+xarxa-driver = { version = "0.2", default-features = false }
 zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
 managed = { version = "0.8", default-features = false }
 subtle = { version = "2.6", default-features = false }

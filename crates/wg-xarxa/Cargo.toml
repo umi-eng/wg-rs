@@ -1,0 +1,30 @@
+[package]
+name = "wg-xarxa"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+# xarxa requires 1.92, above the workspace MSRV that wg-proto upholds.
+rust-version = "1.92"
+description = "no_std xarxa Driver adapter for wg-proto"
+readme = "README.md"
+keywords = ["wireguard", "vpn", "xarxa", "no-std", "networking"]
+categories = ["no-std", "embedded", "network-programming"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["software-crypto"]
+software-crypto = ["wg-proto/software-crypto"]
+alloc = ["wg-proto/alloc"]
+std = ["alloc", "wg-proto/std", "dep:getrandom"]
+
+[dependencies]
+wg-proto.workspace = true
+xarxa-driver.workspace = true
+getrandom = { version = "0.3", optional = true }
+
+[dev-dependencies]
+wg-proto = { workspace = true, features = ["alloc"] }
+xarxa = { workspace = true, features = ["std", "alloc", "medium-ip", "ipv4", "ipv6", "udp"] }

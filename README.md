@@ -80,9 +80,10 @@ buffer-layout and event-loop details.
   - Zero-copy in-place transport encryption/decryption
   - `managed::ManagedSlice` peer and AllowedIP storage (no allocator required)
   - Pluggable `Crypto` trait (`&mut self` for MCU hardware peripheral drivers) with optional `software-crypto` backend
+- `crates/wg-xarxa`: `no_std` `xarxa` `Driver` adapter with zero-copy in-place encryption and decryption
 - `crates/wg-interop`: Userspace `std` UDP mock runner and interoperability tests against `boringtun` and `wireguard-go`
 - `docs/integration.md`: Integration concept for `xarxa` and `smoltcp`
-- `docs/publishing.md`: Release process for publishing `wg-proto` and `wg-smoltcp` to crates.io via Trusted Publishing
+- `docs/publishing.md`: Release process for publishing `wg-proto`, `wg-smoltcp`, and `wg-xarxa` to crates.io via Trusted Publishing
 
 ## Features (`wg-proto`)
 
@@ -113,6 +114,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo check -p wg-proto --target thumbv7em-none-eabihf
 cargo check -p wg-proto --target thumbv6m-none-eabi --no-default-features
+cargo check -p wg-xarxa --target thumbv7em-none-eabihf
+cargo check -p wg-xarxa --target thumbv6m-none-eabi --no-default-features
 ```
 
 CI (`.github/workflows/ci.yml`) enforces formatting, runs the workspace tests, checks the

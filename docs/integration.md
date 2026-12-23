@@ -33,16 +33,16 @@ A WireGuard transport packet adds 16 bytes before the inner IP packet (`Transpor
 
 ## `xarxa` Integration (Preferred Multi-Interface Target)
 
-`xarxa` natively supports multiple interfaces (`Medium::Ethernet` + `Medium::Ip`) sharing a single owned packet pool, which avoids the double-stack limitation of `smoltcp`:
+`xarxa` natively supports multiple interfaces (`Medium::Ethernet` + `Medium::Ip`) sharing a single owned packet pool, which avoids the double-stack limitation of `smoltcp`. The [`wg-xarxa`](../crates/wg-xarxa) crate implements this integration:
 
-1. Register the physical NIC as interface 0 (with the outer route) and a `WgDevice` (`Medium::Ip`) as interface 1 (with the VPN subnet / default tunnel route).
+1. Register the physical NIC as interface 0 (with the outer route) and a `WgDriver` (`Medium::Ip`) as interface 1 (with the VPN subnet / default tunnel route).
 2. Bind a `xarxa` UDP socket to interface 0 for the WireGuard port.
-3. **Egress:** `xarxa` routes an inner IP packet to `WgDevice`. Because `xarxa` passes owned packet handles from its pool, `WgDevice` reserves 16 B headroom (or places inner IP at offset `outer_hdr + 16`), calls `Tunnel::encapsulate_in_place`, and sends the same packet handle out via the outer UDP socket. If `EncapResult::NeedsHandshake` is returned, retain one pending packet handle per peer (wireguard-go style single-packet staging queue) and emit a `HandshakeInitiation`.
-4. **Ingress:** drain datagrams from the outer UDP socket, call `Tunnel::decapsulate_in_place`:
-   - `SendReply`: immediately transmit the control packet back to the sender endpoint on the outer UDP socket.
-   - `InnerPacket`: adjust packet slice to `offset..offset + len` and push the owned packet handle into `WgDevice`'s RX queue for `xarxa` to dispatch to inner sockets.
-   - Track peer endpoint roaming by updating the peer's `SocketAddr` only after authentication succeeds (`Some(peer_idx)`).
-5. **Timers:** combine `Tunnel::next_deadline()` with `xarxa`'s `poll_delay()` to wake the task on the earliest deadline; call `Tunnel::poll_timers(now)` in a loop until `None`, dispatching `SendHandshakeInitiation` / `SendKeepalive` for each event.
+3. **Egress:** `xarxa` routes an inner IP packet to `WgDriver`. The driver encrypts it in place in the owned `DriverBuf` and queues it in `WgQueues`. The application drains `WgQueues::take_egress` and sends the same buffer with `UdpSocket::send_driver_buf`. If `EncapResult::NeedsHandshake` is returned, the driver reuses the buffer for a `HandshakeInitiation`.
+4. **Ingress:** drain datagrams from the outer UDP socket and push them into `WgQueues::push_ingress`. The driver decrypts in place in `receive()`:
+   - `SendReply`: queues the control packet for the application to send back to the sender endpoint.
+   - `InnerPacket`: adjusts the buffer to `offset..offset + len` and returns it to `xarxa`.
+   - The driver updates the peer endpoint only after authentication succeeds.
+5. **Timers:** set the time with `WgQueues::set_time` before any operation that may transmit; combine `WgQueues::next_deadline()` with `xarxa`'s poll deadline.
 
 ## `smoltcp` Integration
 
