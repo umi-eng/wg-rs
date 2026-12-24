@@ -58,10 +58,6 @@ MAC_PRIV=$(wg genkey)
 MAC_PUB=$(printf '%s' "$MAC_PRIV" | wg pubkey)
 ESP_PRIV=$(wg genkey)
 ESP_PUB=$(printf '%s' "$ESP_PRIV" | wg pubkey)
-
-# Hex keys for ESP32-C3 build env
-ESP_PRIV_HEX=$(printf '%s' "$ESP_PRIV" | base64 -d | xxd -p -c 32)
-MAC_PUB_HEX=$(printf '%s' "$MAC_PUB" | base64 -d | xxd -p -c 32)
 ```
 
 ## 2. Flash and Run the ESP32-C3
@@ -70,8 +66,8 @@ MAC_PUB_HEX=$(printf '%s' "$MAC_PUB" | base64 -d | xxd -p -c 32)
 cd examples/esp32c3-embassy
 WIFI_SSID="your-ssid" \
 WIFI_PASSWORD="your-password" \
-WG_PRIVATE_KEY="$ESP_PRIV_HEX" \
-WG_PEER_PUBLIC_KEY="$MAC_PUB_HEX" \
+WG_PRIVATE_KEY="$ESP_PRIV" \
+WG_PEER_PUBLIC_KEY="$MAC_PUB" \
 cargo run --release
 ```
 

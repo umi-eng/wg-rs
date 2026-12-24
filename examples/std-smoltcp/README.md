@@ -15,11 +15,14 @@ cargo run -p std-smoltcp
 Start the echo server on your Mac (listens on outer UDP `0.0.0.0:51820`, serves inner UDP echo on `10.0.0.1:7777`):
 
 ```sh
-cargo run -p std-smoltcp -- server 0.0.0.0:51820 <local_priv_hex_64> <peer_pub_hex_64>
+cargo run -p std-smoltcp -- server 0.0.0.0:51820 <local_priv> <peer_pub>
 ```
 
 Or connect as a client to another peer:
 
 ```sh
-cargo run -p std-smoltcp -- client <peer_ip>:51820 <local_priv_hex_64> <peer_pub_hex_64>
+cargo run -p std-smoltcp -- client <peer_ip>:51820 <local_priv> <peer_pub>
 ```
+
+Keys may be standard WireGuard base64 (as printed by `wg genkey`/`wg pubkey`) or
+64-character hex.
