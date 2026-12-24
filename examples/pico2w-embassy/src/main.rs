@@ -124,56 +124,12 @@ fn now_tai64n() -> Tai64n {
 
 const fn parse_key_32(s: &str) -> [u8; 32] {
     let b = s.as_bytes();
-    if b.len() == 64 {
-        let mut out = [0u8; 32];
-        let mut i = 0;
-        while i < 32 {
-            out[i] = (hex_nibble(b[2 * i]) << 4) | hex_nibble(b[2 * i + 1]);
-            i += 1;
-        }
-        out
-    } else if b.len() == 44 && b[43] == b'=' {
-        let mut out = [0u8; 32];
-        let mut i = 0;
-        while i < 10 {
-            let off = i * 4;
-            let v0 = b64_val(b[off]);
-            let v1 = b64_val(b[off + 1]);
-            let v2 = b64_val(b[off + 2]);
-            let v3 = b64_val(b[off + 3]);
-            out[i * 3] = (v0 << 2) | (v1 >> 4);
-            out[i * 3 + 1] = ((v1 & 0x0f) << 4) | (v2 >> 2);
-            out[i * 3 + 2] = ((v2 & 0x03) << 6) | v3;
-            i += 1;
-        }
-        let v0 = b64_val(b[40]);
-        let v1 = b64_val(b[41]);
-        let v2 = b64_val(b[42]);
-        out[30] = (v0 << 2) | (v1 >> 4);
-        out[31] = ((v1 & 0x0f) << 4) | (v2 >> 2);
-        out
-    } else {
-        panic!("key must be 44 base64 chars or 64 hex chars");
-    }
-}
-
-const fn hex_nibble(c: u8) -> u8 {
-    match c {
-        b'0'..=b'9' => c - b'0',
-        b'a'..=b'f' => c - b'a' + 10,
-        b'A'..=b'F' => c - b'A' + 10,
-        _ => panic!("invalid hex character"),
-    }
-}
-
-const fn b64_val(c: u8) -> u8 {
-    match c {
-        b'A'..=b'Z' => c - b'A',
-        b'a'..=b'z' => c - b'a' + 26,
-        b'0'..=b'9' => c - b'0' + 52,
-        b'+' => 62,
-        b'/' => 63,
-        _ => panic!("invalid base64 character"),
+    match const_base::Config::B64.decode::<32>(b) {
+        Ok(key) => key,
+        Err(_) => match const_base::Config::HEX.decode::<32>(b) {
+            Ok(key) => key,
+            Err(_) => panic!("key must be 44 base64 chars or 64 hex chars"),
+        },
     }
 }
 

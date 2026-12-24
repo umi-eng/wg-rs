@@ -60,19 +60,11 @@ fn now_tai64n() -> Tai64n {
 
 fn parse_key_32(s: &str) -> Result<[u8; 32], String> {
     let s = s.trim();
-    use base64::Engine as _;
-    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(s)
-        && let Ok(key) = <[u8; 32]>::try_from(bytes)
-    {
+    if let Ok(key) = const_base::Config::B64.decode::<32>(s.as_bytes()) {
         return Ok(key);
     }
-    if s.len() == 64 {
-        let mut out = [0u8; 32];
-        for (i, byte) in out.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)
-                .map_err(|e| format!("invalid hex at byte {i}: {e}"))?;
-        }
-        return Ok(out);
+    if let Ok(key) = const_base::Config::HEX.decode::<32>(s.as_bytes()) {
+        return Ok(key);
     }
     Err(format!("expected a 32-byte base64 or 64-char hex key, got {} chars", s.len()))
 }
