@@ -6,6 +6,7 @@ members = [
   "crates/wg-xarxa",
   "crates/wg-interop",
   "examples/std-smoltcp",
+  "examples/std-xarxa",
 ]
 exclude = ["examples/pico2w-embassy", "examples/pico2w-rtic", "examples/esp32c3-embassy"]
 
