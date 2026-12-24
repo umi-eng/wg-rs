@@ -72,19 +72,6 @@ while let Some(event) = tunnel.poll_timers(now) {
 for cookie MAC2. See [`docs/integration.md`](docs/integration.md) for the full
 buffer-layout and event-loop details.
 
-## Workspace Layout
-
-- `crates/wg-proto`: Core `#![no_std]`, `#![forbid(unsafe_code)]` WireGuard protocol implementation:
-  - Wire packet layouts via `zerocopy` (`HandshakeInitiation`, `HandshakeResponse`, `CookieReply`, `TransportHeader`)
-  - Noise_IKpsk2 handshake, MAC1/MAC2 DoS cookies, RFC 6479 anti-replay, AllowedIPs routing, key rotation, and protocol timers
-  - Zero-copy in-place transport encryption/decryption
-  - `managed::ManagedSlice` peer and AllowedIP storage (no allocator required)
-  - Pluggable `Crypto` trait (`&mut self` for MCU hardware peripheral drivers) with optional `software-crypto` backend
-- `crates/wg-xarxa`: `no_std` `xarxa` `Driver` adapter with zero-copy in-place encryption and decryption
-- `crates/wg-interop`: Userspace `std` UDP mock runner and interoperability tests against `boringtun` and `wireguard-go`
-- `docs/integration.md`: Integration concept for `xarxa` and `smoltcp`
-- `docs/publishing.md`: Release process for publishing `wg-proto`, `wg-smoltcp`, and `wg-xarxa` to crates.io via Trusted Publishing
-
 ## Features (`wg-proto`)
 
 - `software-crypto` (default): Pure-Rust `no_std` backend (`chacha20poly1305`, `blake2`, `x25519-dalek`). Disable with `--no-default-features` when supplying a hardware `Crypto` backend (leaving only `zerocopy`, `managed`, `subtle`, `zeroize`).
