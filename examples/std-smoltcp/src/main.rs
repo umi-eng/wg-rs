@@ -58,16 +58,23 @@ fn now_tai64n() -> Tai64n {
     Tai64n::from_unix(dur.as_secs(), dur.subsec_nanos())
 }
 
-fn parse_hex_32(s: &str) -> Result<[u8; 32], String> {
-    if s.len() != 64 {
-        return Err(format!("expected 64 hex chars, got {}", s.len()));
+fn parse_key_32(s: &str) -> Result<[u8; 32], String> {
+    let s = s.trim();
+    use base64::Engine as _;
+    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(s)
+        && let Ok(key) = <[u8; 32]>::try_from(bytes)
+    {
+        return Ok(key);
     }
-    let mut out = [0u8; 32];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)
-            .map_err(|e| format!("invalid hex at byte {i}: {e}"))?;
+    if s.len() == 64 {
+        let mut out = [0u8; 32];
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)
+                .map_err(|e| format!("invalid hex at byte {i}: {e}"))?;
+        }
+        return Ok(out);
     }
-    Ok(out)
+    Err(format!("expected a 32-byte base64 or 64-char hex key, got {} chars", s.len()))
 }
 
 fn encode_addr(addr: SocketAddr, buf: &mut [u8; 18]) -> &[u8] {
@@ -382,14 +389,14 @@ fn main() {
         None | Some("loopback") => run_loopback(),
         Some("server") if args.len() == 5 => {
             let addr: SocketAddr = args[2].parse().expect("valid listen SocketAddr");
-            let priv_k = parse_hex_32(&args[3]).expect("valid 64-char hex private key");
-            let peer_k = parse_hex_32(&args[4]).expect("valid 64-char hex peer public key");
+            let priv_k = parse_key_32(&args[3]).expect("valid base64 or hex private key");
+            let peer_k = parse_key_32(&args[4]).expect("valid base64 or hex peer public key");
             run_server(addr, priv_k, peer_k);
         }
         Some("client") if args.len() == 5 => {
             let addr: SocketAddr = args[2].parse().expect("valid peer SocketAddr");
-            let priv_k = parse_hex_32(&args[3]).expect("valid 64-char hex private key");
-            let peer_k = parse_hex_32(&args[4]).expect("valid 64-char hex peer public key");
+            let priv_k = parse_key_32(&args[3]).expect("valid base64 or hex private key");
+            let peer_k = parse_key_32(&args[4]).expect("valid base64 or hex peer public key");
             run_client(addr, priv_k, peer_k);
         }
         _ => {

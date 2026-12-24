@@ -11,4 +11,5 @@ description = "Userspace std + smoltcp WireGuard example"
 wg-proto = { workspace = true, features = ["std", "software-crypto"] }
 wg-smoltcp = { workspace = true, features = ["std", "proto-ipv4"] }
 smoltcp = { workspace = true, features = ["std", "medium-ip", "proto-ipv4", "socket-udp"] }
+base64 = { workspace = true }
 getrandom = "0.3"

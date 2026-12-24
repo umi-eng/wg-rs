@@ -89,10 +89,6 @@ MAC_PRIV=$(wg genkey)
 MAC_PUB=$(printf '%s' "$MAC_PRIV" | wg pubkey)
 PICO_PRIV=$(wg genkey)
 PICO_PUB=$(printf '%s' "$PICO_PRIV" | wg pubkey)
-
-# Hex keys for Pico 2 W build env
-PICO_PRIV_HEX=$(printf '%s' "$PICO_PRIV" | base64 -d | xxd -p -c 32)
-MAC_PUB_HEX=$(printf '%s' "$MAC_PUB" | base64 -d | xxd -p -c 32)
 ```
 
 ## 2. Flash and Run the Pico 2 W
@@ -101,8 +97,8 @@ MAC_PUB_HEX=$(printf '%s' "$MAC_PUB" | base64 -d | xxd -p -c 32)
 cd examples/pico2w-rtic
 WIFI_SSID="your-ssid" \
 WIFI_PASSWORD="your-password" \
-WG_PRIVATE_KEY="$PICO_PRIV_HEX" \
-WG_PEER_PUBLIC_KEY="$MAC_PUB_HEX" \
+WG_PRIVATE_KEY="$PICO_PRIV" \
+WG_PEER_PUBLIC_KEY="$MAC_PUB" \
 cargo run --release
 ```
 
