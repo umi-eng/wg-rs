@@ -112,13 +112,13 @@ jobs:
       fail-fast: false
       matrix:
         # `stable`, plus the MSRV of the crates that uphold it (`rust-version`
-        # in Cargo.toml). The smoltcp crates need 1.91 and wg-xarxa needs 1.92;
-        # they are excluded there.
+        # in Cargo.toml). The smoltcp crates need 1.91 and the xarxa crates need
+        # 1.92; they are excluded there.
         include:
           - rust: stable
             exclude: ""
           - rust: "1.88"
-            exclude: "--exclude wg-smoltcp --exclude wg-xarxa --exclude std-smoltcp"
+            exclude: "--exclude wg-smoltcp --exclude wg-xarxa --exclude std-smoltcp --exclude std-xarxa"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

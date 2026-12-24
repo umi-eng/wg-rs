@@ -789,6 +789,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "std-xarxa"
+version = "0.1.0"
+dependencies = [
+ "const_base",
+ "wg-proto",
+ "wg-xarxa",
+ "xarxa",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
