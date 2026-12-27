@@ -11,6 +11,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Documentation for the public API, enforced with `#![warn(missing_docs)]`.
 - Integration tests covering `smoltcp` interface polling.
+- `defmt` feature forwarding to `wg-proto/defmt` and deriving `defmt::Format` on `IngestResult`.
 
 ### Changed
 

@@ -77,6 +77,7 @@ buffer-layout and event-loop details.
 - `software-crypto` (default): Pure-Rust `no_std` backend (`chacha20poly1305`, `blake2`, `x25519-dalek`). Disable with `--no-default-features` when supplying a hardware `Crypto` backend (leaving only `zerocopy`, `managed`, `subtle`, `zeroize`).
 - `precomputed-tables`: Enables `x25519-dalek` precomputed tables for faster basepoint multiplication at the cost of flash space.
 - `alloc` / `std`: Enables owned `ManagedSlice` variants.
+- `defmt`: Derives `defmt::Format` on public protocol types (errors, results, keys, timestamps, and timer state) for embedded logging. `wg-smoltcp` and `wg-xarxa` expose a matching `defmt` feature that forwards to `wg-proto/defmt`.
 
 ## DoS mitigation
 

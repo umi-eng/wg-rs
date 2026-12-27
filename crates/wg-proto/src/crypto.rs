@@ -5,6 +5,7 @@ use zeroize::Zeroize;
 
 /// Failure from a [`Crypto`] backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum CryptoError {
     /// DH shared secret was the all-zero low-order point.
     InvalidKey,
@@ -64,6 +65,7 @@ impl From<[u8; 32]> for SecretKey {
 
 /// 32-byte WireGuard Curve25519 public key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct PublicKey(
     /// Raw public key bytes.
     pub [u8; 32],
@@ -91,6 +93,7 @@ impl From<[u8; 32]> for PublicKey {
 
 /// Error returned when a [`Random`] source cannot produce output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct RandomError;
 
 impl core::fmt::Display for RandomError {

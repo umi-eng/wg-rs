@@ -34,3 +34,4 @@ x25519-dalek = { version = "3.0", default-features = false, features = [
   "static_secrets",
   "zeroize",
 ] }
+defmt = { version = "1", default-features = false }

@@ -35,6 +35,7 @@ pub const fn wire_buf_size(mtu: usize) -> usize {
 
 /// Result of feeding an incoming UDP datagram into [`WgDevice`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum IngestResult {
     /// Decrypted inner IP packet is staged for the next `smoltcp` `Interface::poll`.
     PacketReady {

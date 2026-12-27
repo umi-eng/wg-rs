@@ -34,6 +34,7 @@ pub const PADDING_MULTIPLE: usize = 16;
 
 /// Failure while parsing or framing a WireGuard packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum WireError {
     /// Packet is shorter than the minimum framing requires.
     TooShort,
@@ -60,6 +61,7 @@ impl core::error::Error for WireError {}
 
 /// Classified WireGuard packet kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum PacketKind {
     /// Handshake Initiation.
     HandshakeInitiation,

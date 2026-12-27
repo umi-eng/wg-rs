@@ -10,6 +10,7 @@ const BITS_PER_WORD: u64 = 64;
 /// Smaller embedded targets may reduce `WORDS` (must be a power of two >= 1);
 /// any other value is a compile-time error.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ReplayFilter<const WORDS: usize = 128> {
     last: u64,
     bitmap: [u64; WORDS],
