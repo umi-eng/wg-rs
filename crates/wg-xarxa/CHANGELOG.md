@@ -12,6 +12,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Initial release: `xarxa` `Driver` adapter for `wg-proto` with zero-copy in-place encryption and decryption.
 - Shared `WgQueues` for ingress/egress buffers, time, endpoint updates, and under-load control.
 - `SystemRandom` behind the `std` feature.
+- `defmt` feature forwarding to `wg-proto/defmt`.
 
 ## [0.1.0] - 2026-12-19
 

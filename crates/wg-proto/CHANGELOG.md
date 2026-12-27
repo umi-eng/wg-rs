@@ -13,6 +13,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Peer::public_key()` accessor.
 - `RoutingError::InvalidHeaderLength` variant.
 - Documentation for the public API, enforced with `#![warn(missing_docs)]`.
+- `defmt` feature deriving `defmt::Format` on public protocol types.
 
 ### Changed
 
