@@ -44,6 +44,7 @@ const ZERO_NONCE: [u8; 12] = [0u8; 12];
 
 /// Failure while creating or consuming a handshake message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum HandshakeError {
     /// MAC1 did not authenticate the handshake message.
     InvalidMac1,

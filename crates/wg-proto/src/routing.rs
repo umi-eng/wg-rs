@@ -6,6 +6,7 @@ use core::net::Ipv6Addr;
 
 /// Failure while parsing an inner IP packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum RoutingError {
     /// Buffer is shorter than the minimum IP header.
     PacketTooShort,
@@ -35,6 +36,7 @@ impl core::error::Error for RoutingError {}
 /// Constructors clamp `prefix_len` to the address width, so entries are always
 /// valid and [`matches`](Self::matches) cannot panic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct AllowedIp {
     addr: IpAddr,
     prefix_len: u8,
@@ -102,6 +104,7 @@ const fn v6_mask(prefix_len: u8) -> u128 {
 
 /// Extracted metadata from a decrypted inner IPv4/IPv6 packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct InnerIpHeader {
     /// Source address.
     pub src: IpAddr,

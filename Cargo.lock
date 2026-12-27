@@ -956,6 +956,7 @@ version = "0.1.0"
 dependencies = [
  "blake2 0.11.0",
  "chacha20poly1305 0.11.0",
+ "defmt 1.2.0",
  "managed",
  "subtle",
  "x25519-dalek 3.0.0",
@@ -967,6 +968,7 @@ dependencies = [
 name = "wg-smoltcp"
 version = "0.1.0"
 dependencies = [
+ "defmt 1.2.0",
  "smoltcp",
  "wg-proto",
  "zeroize",
@@ -976,6 +978,7 @@ dependencies = [
 name = "wg-xarxa"
 version = "0.1.0"
 dependencies = [
+ "defmt 1.2.0",
  "getrandom 0.3.4",
  "wg-proto",
  "xarxa",

@@ -2,6 +2,7 @@
 
 /// Monotonic timestamp in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Instant(
     /// Milliseconds since an arbitrary monotonic epoch.
     pub u64,
@@ -9,6 +10,7 @@ pub struct Instant(
 
 /// Duration in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Duration(
     /// Milliseconds.
     pub u64,
@@ -97,6 +99,7 @@ impl Instant {
 
 /// 12-byte big-endian TAI64N timestamp used to prevent handshake initiation replays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Tai64n(
     /// Raw big-endian TAI64N bytes.
     pub [u8; 12],

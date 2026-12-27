@@ -24,6 +24,7 @@ pub const COOKIE_SECRET_MAX_AGE: Duration = Duration::from_secs(120);
 
 /// Action requested by [`PeerTimers::poll`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum TimerAction {
     /// Send a handshake initiation.
     SendHandshakeInitiation,
@@ -35,6 +36,7 @@ pub enum TimerAction {
 
 /// Tracks WireGuard session timers without OS or async runtime coupling.
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct PeerTimers {
     /// Time of the last authenticated packet sent.
     pub last_sent_data: Option<Instant>,

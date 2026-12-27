@@ -19,11 +19,13 @@ default = ["software-crypto"]
 software-crypto = ["wg-proto/software-crypto"]
 alloc = ["wg-proto/alloc"]
 std = ["alloc", "wg-proto/std", "dep:getrandom"]
+defmt = ["dep:defmt", "wg-proto/defmt"]
 
 [dependencies]
 wg-proto.workspace = true
 xarxa-driver.workspace = true
 getrandom = { version = "0.3", optional = true }
+defmt = { workspace = true, optional = true }
 
 [dev-dependencies]
 wg-proto = { workspace = true, features = ["alloc"] }

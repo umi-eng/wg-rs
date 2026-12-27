@@ -21,6 +21,7 @@ use zeroize::Zeroize;
 
 /// Failure while encrypting or decrypting a transport packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SessionError {
     /// Output buffer is too small for the transport packet.
     BufferTooSmall,

@@ -21,11 +21,13 @@ proto-ipv4 = ["smoltcp/proto-ipv4"]
 proto-ipv6 = ["smoltcp/proto-ipv6"]
 alloc = ["wg-proto/alloc", "smoltcp/alloc"]
 std = ["alloc", "wg-proto/std", "smoltcp/std"]
+defmt = ["dep:defmt", "wg-proto/defmt"]
 
 [dependencies]
 wg-proto.workspace = true
 smoltcp = { workspace = true, features = ["medium-ip", "socket-udp"] }
 zeroize.workspace = true
+defmt = { workspace = true, optional = true }
 
 [dev-dependencies]
 smoltcp = { workspace = true, features = ["medium-ip", "proto-ipv4", "auto-icmp-echo-reply"] }

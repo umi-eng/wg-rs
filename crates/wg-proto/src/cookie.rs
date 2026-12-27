@@ -21,6 +21,7 @@ pub const LABEL_COOKIE: &[u8; 8] = b"cookie--";
 
 /// Failure while generating a cookie or MAC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum CookieError {
     /// Randomness source failed.
     Random(RandomError),

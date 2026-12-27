@@ -49,6 +49,7 @@ const UNDER_LOAD_WINDOW: Duration = Duration::from_secs(1);
 
 /// Failure from a [`Tunnel`] operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum TunnelError {
     /// Peer index is out of range.
     InvalidPeerIndex,
@@ -156,6 +157,7 @@ impl From<CookieError> for TunnelError {
 
 /// Result of encapsulating an outbound IP packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum EncapResult {
     /// Encrypted WireGuard transport packet written to buffer (`0..len`).
     SendPacket {
@@ -175,6 +177,7 @@ pub enum EncapResult {
 
 /// Result of processing an inbound WireGuard UDP payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum DecapResult {
     /// Decrypted inner IP packet resides in-place at `buf[offset..offset + len]`.
     InnerPacket {
@@ -203,6 +206,7 @@ pub enum DecapResult {
 
 /// Timer event emitted by [`Tunnel::poll_timers`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct TunnelTimerEvent {
     /// Peer whose timer fired.
     pub peer_idx: usize,
