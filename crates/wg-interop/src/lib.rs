@@ -180,20 +180,15 @@ mod tests {
         let mut crypto = SoftwareCrypto;
         let local = SecretKey::from(local_private);
         let remote_public = PublicKey(crypto.public_key(&remote_private));
-        let peer = Peer::new(
-            &mut crypto,
-            &local,
-            PeerConfig {
-                public_key: remote_public,
-                preshared_key: None,
-                allowed_ips: ManagedSlice::Owned(vec![
-                    AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0),
-                    AllowedIp::v6(Ipv6Addr::UNSPECIFIED, 0),
-                ]),
-                persistent_keepalive: None,
-            },
-        )
-        .unwrap();
+        let peer = Peer::new(PeerConfig {
+            public_key: remote_public,
+            preshared_key: None,
+            allowed_ips: ManagedSlice::Owned(vec![
+                AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0),
+                AllowedIp::v6(Ipv6Addr::UNSPECIFIED, 0),
+            ]),
+            persistent_keepalive: None,
+        });
         Tunnel::new(SoftwareCrypto, local, ManagedSlice::Owned(vec![peer]))
     }
 

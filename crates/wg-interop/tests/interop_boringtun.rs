@@ -66,20 +66,15 @@ fn build_pair(
     let bt_secret = BoringSecret::from(priv_bt);
     let bt_pub = BoringPub::from(&bt_secret);
 
-    let peer = Peer::new(
-        &mut crypto,
-        &wg_secret,
-        PeerConfig {
-            public_key: PublicKey(bt_pub.to_bytes()),
-            preshared_key: psk.map(SecretKey::from),
-            allowed_ips: ManagedSlice::Owned(vec![
-                AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0),
-                AllowedIp::v6(Ipv6Addr::UNSPECIFIED, 0),
-            ]),
-            persistent_keepalive: None,
-        },
-    )
-    .unwrap();
+    let peer = Peer::new(PeerConfig {
+        public_key: PublicKey(bt_pub.to_bytes()),
+        preshared_key: psk.map(SecretKey::from),
+        allowed_ips: ManagedSlice::Owned(vec![
+            AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0),
+            AllowedIp::v6(Ipv6Addr::UNSPECIFIED, 0),
+        ]),
+        persistent_keepalive: None,
+    });
 
     let wg_tunnel = Tunnel::new(SoftwareCrypto, wg_secret, ManagedSlice::Owned(vec![peer]));
     let bt_tunnel = Tunn::new(bt_secret, BoringPub::from(*wg_pub.as_bytes()), psk, None, 1, None);

@@ -178,22 +178,16 @@ fn build_tunnel(
     peer_public: [u8; 32],
     psk: Option<[u8; 32]>,
 ) -> Tunnel<'static, SoftwareCrypto> {
-    let mut crypto = SoftwareCrypto;
     let local = SecretKey::from(local_private);
-    let peer = Peer::new(
-        &mut crypto,
-        &local,
-        PeerConfig {
-            public_key: PublicKey(peer_public),
-            preshared_key: psk.map(SecretKey::from),
-            allowed_ips: ManagedSlice::Owned(vec![
-                AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0),
-                AllowedIp::v6(Ipv6Addr::UNSPECIFIED, 0),
-            ]),
-            persistent_keepalive: None,
-        },
-    )
-    .unwrap();
+    let peer = Peer::new(PeerConfig {
+        public_key: PublicKey(peer_public),
+        preshared_key: psk.map(SecretKey::from),
+        allowed_ips: ManagedSlice::Owned(vec![
+            AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0),
+            AllowedIp::v6(Ipv6Addr::UNSPECIFIED, 0),
+        ]),
+        persistent_keepalive: None,
+    });
     Tunnel::new(SoftwareCrypto, local, ManagedSlice::Owned(vec![peer]))
 }
 

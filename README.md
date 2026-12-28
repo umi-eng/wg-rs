@@ -20,16 +20,12 @@ use wg_proto::{
 let mut crypto = SoftwareCrypto;
 let local_secret = SecretKey::from(local_private_bytes);
 let mut allowed_ips = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
-let peer = Peer::new(
-    &mut crypto,
-    &local_secret,
-    PeerConfig {
-        public_key: PublicKey(peer_public_bytes),
-        preshared_key: None,
-        allowed_ips: ManagedSlice::Borrowed(&mut allowed_ips),
-        persistent_keepalive: None,
-    },
-)?;
+let peer = Peer::new(PeerConfig {
+    public_key: PublicKey(peer_public_bytes),
+    preshared_key: None,
+    allowed_ips: ManagedSlice::Borrowed(&mut allowed_ips),
+    persistent_keepalive: None,
+});
 let mut peers = [peer];
 let mut tunnel = Tunnel::new(crypto, local_secret, ManagedSlice::Borrowed(&mut peers));
 

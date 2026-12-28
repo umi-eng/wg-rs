@@ -56,33 +56,23 @@ fn make_tunnels<'a>() -> (Tunnel<'a, SoftwareCrypto, 4>, Tunnel<'a, SoftwareCryp
     let mut crypto_a = SoftwareCrypto;
     let priv_a = SecretKey::from([0x11; 32]);
     let pub_b = PublicKey(crypto_a.public_key(&[0x22; 32]));
-    let peer_a = Peer::new(
-        &mut crypto_a,
-        &priv_a,
-        PeerConfig {
-            public_key: pub_b,
-            preshared_key: None,
-            allowed_ips: ManagedSlice::Owned(vec![AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 2), 32)]),
-            persistent_keepalive: None,
-        },
-    )
-    .unwrap();
+    let peer_a = Peer::new(PeerConfig {
+        public_key: pub_b,
+        preshared_key: None,
+        allowed_ips: ManagedSlice::Owned(vec![AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 2), 32)]),
+        persistent_keepalive: None,
+    });
     let tun_a = Tunnel::new(crypto_a, priv_a, ManagedSlice::Owned(vec![peer_a]));
 
     let mut crypto_b = SoftwareCrypto;
     let priv_b = SecretKey::from([0x22; 32]);
     let pub_a = PublicKey(crypto_b.public_key(&[0x11; 32]));
-    let peer_b = Peer::new(
-        &mut crypto_b,
-        &priv_b,
-        PeerConfig {
-            public_key: pub_a,
-            preshared_key: None,
-            allowed_ips: ManagedSlice::Owned(vec![AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 1), 32)]),
-            persistent_keepalive: None,
-        },
-    )
-    .unwrap();
+    let peer_b = Peer::new(PeerConfig {
+        public_key: pub_a,
+        preshared_key: None,
+        allowed_ips: ManagedSlice::Owned(vec![AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 1), 32)]),
+        persistent_keepalive: None,
+    });
     let tun_b = Tunnel::new(crypto_b, priv_b, ManagedSlice::Owned(vec![peer_b]));
     (tun_a, tun_b)
 }
