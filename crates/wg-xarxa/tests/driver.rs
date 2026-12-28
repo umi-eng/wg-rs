@@ -62,7 +62,12 @@ fn make_tunnels<'a>() -> (Tunnel<'a, SoftwareCrypto, 4>, Tunnel<'a, SoftwareCryp
         allowed_ips: ManagedSlice::Owned(vec![AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 2), 32)]),
         persistent_keepalive: None,
     });
-    let tun_a = Tunnel::new(crypto_a, priv_a, ManagedSlice::Owned(vec![peer_a]));
+    let tun_a = Tunnel::new(
+        crypto_a,
+        priv_a,
+        ManagedSlice::Owned(vec![peer_a]),
+        ManagedSlice::Owned(vec![None, None, None]),
+    );
 
     let mut crypto_b = SoftwareCrypto;
     let priv_b = SecretKey::from([0x22; 32]);
@@ -73,7 +78,12 @@ fn make_tunnels<'a>() -> (Tunnel<'a, SoftwareCrypto, 4>, Tunnel<'a, SoftwareCryp
         allowed_ips: ManagedSlice::Owned(vec![AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 1), 32)]),
         persistent_keepalive: None,
     });
-    let tun_b = Tunnel::new(crypto_b, priv_b, ManagedSlice::Owned(vec![peer_b]));
+    let tun_b = Tunnel::new(
+        crypto_b,
+        priv_b,
+        ManagedSlice::Owned(vec![peer_b]),
+        ManagedSlice::Owned(vec![None, None, None]),
+    );
     (tun_a, tun_b)
 }
 

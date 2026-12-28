@@ -407,6 +407,7 @@ mod tests {
     use wg_proto::SoftwareCrypto;
     use wg_proto::Tai64n;
     use wg_proto::routing::RoutingError;
+    use wg_proto::session::Session;
 
     struct TestRng;
 
@@ -417,9 +418,16 @@ mod tests {
         }
     }
 
-    fn device<'a>(peers: &'a mut [Peer<'a, 4>]) -> WgDevice<'a, SoftwareCrypto, 1420, 1488, 4> {
-        let tunnel =
-            Tunnel::new(SoftwareCrypto, SecretKey::from([1u8; 32]), ManagedSlice::Borrowed(peers));
+    fn device<'a>(
+        peers: &'a mut [Peer<'a, 4>],
+        sessions: &'a mut [Option<Session<4>>],
+    ) -> WgDevice<'a, SoftwareCrypto, 1420, 1488, 4> {
+        let tunnel = Tunnel::new(
+            SoftwareCrypto,
+            SecretKey::from([1u8; 32]),
+            ManagedSlice::Borrowed(peers),
+            ManagedSlice::Borrowed(sessions),
+        );
         WgDevice::new(tunnel)
     }
 
@@ -447,7 +455,8 @@ mod tests {
     #[should_panic(expected = "exceeds WgDevice staging buffer")]
     fn tx_token_rejects_lengths_beyond_the_staging_buffer() {
         let mut peers: [Peer<'_, 4>; 0] = [];
-        let mut dev = device(&mut peers);
+        let mut sessions: [Option<Session<4>>; 0] = [];
+        let mut dev = device(&mut peers, &mut sessions);
         let token = dev.transmit(SmolInstant::from_millis(0)).unwrap();
 
         token.consume(1488, |buf| buf.len());
@@ -456,7 +465,8 @@ mod tests {
     #[test]
     fn tx_token_exposes_the_requested_length() {
         let mut peers: [Peer<'_, 4>; 0] = [];
-        let mut dev = device(&mut peers);
+        let mut sessions: [Option<Session<4>>; 0] = [];
+        let mut dev = device(&mut peers, &mut sessions);
         let token = dev.transmit(SmolInstant::from_millis(0)).unwrap();
 
         let seen = token.consume(100, |buf| {
@@ -469,7 +479,8 @@ mod tests {
     #[test]
     fn ingest_rejects_a_second_packet_while_one_is_staged() {
         let mut peers: [Peer<'_, 4>; 0] = [];
-        let mut dev = device(&mut peers);
+        let mut sessions: [Option<Session<4>>; 0] = [];
+        let mut dev = device(&mut peers, &mut sessions);
         dev.rx_ready = Some((0, 4));
         dev.rx_buf[..4].copy_from_slice(&[1, 2, 3, 4]);
 
@@ -490,7 +501,8 @@ mod tests {
     #[test]
     fn receive_refuses_ingress_while_tx_is_staged() {
         let mut peers: [Peer<'_, 4>; 0] = [];
-        let mut dev = device(&mut peers);
+        let mut sessions: [Option<Session<4>>; 0] = [];
+        let mut dev = device(&mut peers, &mut sessions);
         dev.rx_ready = Some((0, 4));
         dev.tx_ready = Some((0, 32));
 
@@ -502,7 +514,8 @@ mod tests {
     #[test]
     fn tx_token_records_staging_errors() {
         let mut peers: [Peer<'_, 4>; 0] = [];
-        let mut dev = device(&mut peers);
+        let mut sessions: [Option<Session<4>>; 0] = [];
+        let mut dev = device(&mut peers, &mut sessions);
         let token = dev.transmit(SmolInstant::from_millis(0)).unwrap();
 
         token.consume(20, |buf| buf.fill(0xff));
@@ -519,7 +532,8 @@ mod tests {
     #[test]
     fn tx_token_queues_multiple_errors() {
         let mut peers: [Peer<'_, 4>; 0] = [];
-        let mut dev = device(&mut peers);
+        let mut sessions: [Option<Session<4>>; 0] = [];
+        let mut dev = device(&mut peers, &mut sessions);
         for _ in 0..2 {
             let token = dev.transmit(SmolInstant::from_millis(0)).unwrap();
             token.consume(20, |buf| buf.fill(0xff));
@@ -558,7 +572,13 @@ mod tests {
                 persistent_keepalive: None,
             }),
         ];
-        let tunnel = Tunnel::new(SoftwareCrypto, local, ManagedSlice::Borrowed(&mut peers));
+        let mut sessions: [Option<Session<4>>; 3] = core::array::from_fn(|_| None);
+        let tunnel = Tunnel::new(
+            SoftwareCrypto,
+            local,
+            ManagedSlice::Borrowed(&mut peers),
+            ManagedSlice::Borrowed(&mut sessions),
+        );
         let mut dev: WgDevice<'_, SoftwareCrypto, 1420, 1488, 4> = WgDevice::new(tunnel);
 
         let mut pkt = [0u8; 20];
@@ -599,7 +619,13 @@ mod tests {
                 persistent_keepalive: Some(wg_proto::Duration::from_secs(25)),
             }),
         ];
-        let tunnel = Tunnel::new(SoftwareCrypto, local, ManagedSlice::Borrowed(&mut peers));
+        let mut sessions: [Option<Session<4>>; 3] = core::array::from_fn(|_| None);
+        let tunnel = Tunnel::new(
+            SoftwareCrypto,
+            local,
+            ManagedSlice::Borrowed(&mut peers),
+            ManagedSlice::Borrowed(&mut sessions),
+        );
         let mut dev: WgDevice<'_, SoftwareCrypto, 1420, 1488, 4> = WgDevice::new(tunnel);
         let mut rng = TestRng;
         let mut out = [0u8; HANDSHAKE_INIT_SIZE];
@@ -673,10 +699,20 @@ mod tests {
             allowed_ips: ManagedSlice::Borrowed(&mut allowed_b),
             persistent_keepalive: None,
         })];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_a: [Option<Session<4>>; 3] = core::array::from_fn(|_| None);
+        let mut sessions_b: [Option<Session<4>>; 3] = core::array::from_fn(|_| None);
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = TestRng;
         let mut rng_b = TestRng;
         let now = WgInstant::from_millis(1000);

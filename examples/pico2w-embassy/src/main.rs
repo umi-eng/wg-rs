@@ -35,6 +35,7 @@ use static_cell::StaticCell;
 use wg_proto::{
     AllowedIp, HANDSHAKE_INIT_SIZE, HANDSHAKE_RESP_SIZE, Instant as WgInstant, ManagedSlice, Peer,
     PeerConfig, PublicKey, Random, RandomError, SecretKey, SoftwareCrypto, Tai64n, Tunnel,
+    session::Session,
 };
 use wg_smoltcp::{IngestResult, WgDevice, to_smoltcp_instant};
 #[cfg(feature = "bench")]
@@ -240,10 +241,12 @@ async fn main(spawner: Spawner) {
     });
 
     let mut peers = [peer];
+    let mut sessions: [Option<Session<4>>; 3] = core::array::from_fn(|_| None);
     let tunnel = Tunnel::new(
         SoftwareCrypto,
         local_priv,
         ManagedSlice::Borrowed(&mut peers),
+        ManagedSlice::Borrowed(&mut sessions),
     );
     // 4-word (256-bit) replay filter keeps per-session RAM tiny on MCU.
     let mut wg_dev: WgDevice<'_, SoftwareCrypto, 1420, 1488, 4> = WgDevice::new(tunnel);

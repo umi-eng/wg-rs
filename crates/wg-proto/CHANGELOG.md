@@ -9,6 +9,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `Tunnel::has_active_session(peer_idx, now)` for querying peer session state without exposing the session pool.
+- `TunnelError::SessionPoolFull` for when the shared session pool has no free slot.
 - `Display` and `core::error::Error` implementations for all error types.
 - `Peer::public_key()` accessor.
 - `RoutingError::InvalidHeaderLength` variant.
@@ -17,6 +19,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Active transport sessions are pooled in a shared `ManagedSlice` owned by `Tunnel` instead of embedding three `Session`s in every `Peer`. `Peer` now stores small `SessionSlot` handles for `current`, `previous`, and `next`, so memory scales with active sessions rather than configured peers.
+- `Tunnel::new` now takes a fourth argument for the shared session pool: `ManagedSlice<'a, Option<Session<REPLAY_WORDS>>>`.
 - Default `REPLAY_WORDS` reduced from 128 to 16 (960-bit replay window, 136 B per session), saving 896 B per session. Use `128` to match wireguard-go on gateways/servers.
 - `Peer` no longer stores precomputed static DH, MAC1, or cookie keys; they are derived on demand, saving 96 bytes per peer. `Peer::new` no longer takes a crypto backend or local private key and is infallible.
 - `Peer::public_key` is now private; use `Peer::public_key()`.

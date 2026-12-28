@@ -189,7 +189,12 @@ mod tests {
             ]),
             persistent_keepalive: None,
         });
-        Tunnel::new(SoftwareCrypto, local, ManagedSlice::Owned(vec![peer]))
+        Tunnel::new(
+            SoftwareCrypto,
+            local,
+            ManagedSlice::Owned(vec![peer]),
+            ManagedSlice::Owned(vec![None, None, None]),
+        )
     }
 
     fn make_ipv4(src: Ipv4Addr, dst: Ipv4Addr, payload: &[u8]) -> Vec<u8> {
@@ -293,7 +298,7 @@ mod tests {
 
         // 5. B consumes the keepalive and confirms its session.
         assert!(node_b.recv_one(&mut rx).unwrap().unwrap().is_none());
-        assert!(node_b.tunnel.peers()[0].has_active_session(node_b.now()));
+        assert!(node_b.tunnel.has_active_session(0, node_b.now()));
 
         // 6. IPv4 traffic flows in both directions.
         let ping = make_ipv4(

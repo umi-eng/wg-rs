@@ -39,6 +39,7 @@ use smoltcp::{
 use wg_proto::{
     AllowedIp, HANDSHAKE_INIT_SIZE, HANDSHAKE_RESP_SIZE, Instant as WgInstant, ManagedSlice, Peer,
     PeerConfig, PublicKey, Random, RandomError, SecretKey, SoftwareCrypto, Tai64n, Tunnel,
+    session::Session,
 };
 use wg_smoltcp::{IngestResult, WgDevice, to_smoltcp_instant};
 #[cfg(feature = "bench")]
@@ -185,6 +186,7 @@ mod app {
         resources: StackResources<3> = StackResources::new(),
         allowed: [AllowedIp; 1] = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)],
         peers: MaybeUninit<[Peer<'static, 4>; 1]> = MaybeUninit::uninit(),
+        sessions: MaybeUninit<[Option<Session<4>>; 3]> = MaybeUninit::uninit(),
         wg_dev: MaybeUninit<WgDevice<'static, SoftwareCrypto, 1420, 1488, 4>> = MaybeUninit::uninit(),
         iface: MaybeUninit<Interface> = MaybeUninit::uninit(),
         rx_meta: MaybeUninit<[PacketMetadata; 2]> = MaybeUninit::uninit(),
@@ -250,10 +252,12 @@ mod app {
         });
 
         let peers = ctx.local.peers.write([peer]);
+        let sessions = ctx.local.sessions.write(core::array::from_fn(|_| None));
         let tunnel = Tunnel::new(
             SoftwareCrypto,
             local_priv,
             ManagedSlice::Borrowed(&mut peers[..]),
+            ManagedSlice::Borrowed(&mut sessions[..]),
         );
         let wg_dev = ctx.local.wg_dev.write(WgDevice::new(tunnel));
 

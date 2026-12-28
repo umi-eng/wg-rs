@@ -188,7 +188,12 @@ fn build_tunnel(
         ]),
         persistent_keepalive: None,
     });
-    Tunnel::new(SoftwareCrypto, local, ManagedSlice::Owned(vec![peer]))
+    Tunnel::new(
+        SoftwareCrypto,
+        local,
+        ManagedSlice::Owned(vec![peer]),
+        ManagedSlice::Owned(vec![None, None, None]),
+    )
 }
 
 fn bind_node(tunnel: Tunnel<'static, SoftwareCrypto>, seed: u64) -> UdpNode<'static> {
