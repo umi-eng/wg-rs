@@ -136,10 +136,10 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
         let Some(slot) = sessions.alloc(session) else {
             return false;
         };
-        if let Some(old_next) = self.next.replace(slot) {
-            if let Some(old_previous) = self.previous.replace(old_next) {
-                sessions.free(old_previous);
-            }
+        if let Some(old_next) = self.next.replace(slot)
+            && let Some(old_previous) = self.previous.replace(old_next)
+        {
+            sessions.free(old_previous);
         }
         true
     }
@@ -191,17 +191,17 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
         sessions: &mut SessionPool<'_, REPLAY_WORDS>,
         now: Instant,
     ) {
-        if let Some(slot) = self.previous {
-            if sessions.get(slot).is_some_and(|s| s.is_expired(now)) {
-                self.previous = None;
-                sessions.free(slot);
-            }
+        if let Some(slot) = self.previous
+            && sessions.get(slot).is_some_and(|s| s.is_expired(now))
+        {
+            self.previous = None;
+            sessions.free(slot);
         }
-        if let Some(slot) = self.next {
-            if sessions.get(slot).is_some_and(|s| s.is_expired(now)) {
-                self.next = None;
-                sessions.free(slot);
-            }
+        if let Some(slot) = self.next
+            && sessions.get(slot).is_some_and(|s| s.is_expired(now))
+        {
+            self.next = None;
+            sessions.free(slot);
         }
     }
 
