@@ -104,19 +104,13 @@ impl Node {
         peer_pub: [u8; 32],
         peer_endpoint: Option<SocketAddr>,
     ) -> Self {
-        let mut crypto = SoftwareCrypto;
         let secret = SecretKey::from(local_priv);
-        let peer = Peer::new(
-            &mut crypto,
-            &secret,
-            PeerConfig {
-                public_key: PublicKey(peer_pub),
-                preshared_key: None,
-                allowed_ips: ManagedSlice::Owned(vec![AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)]),
-                persistent_keepalive: None,
-            },
-        )
-        .expect("valid peer key");
+        let peer = Peer::new(PeerConfig {
+            public_key: PublicKey(peer_pub),
+            preshared_key: None,
+            allowed_ips: ManagedSlice::Owned(vec![AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)]),
+            persistent_keepalive: None,
+        });
 
         let tunnel = Tunnel::new(SoftwareCrypto, secret, ManagedSlice::Owned(vec![peer]));
         let mut device = WgDevice::new(tunnel);

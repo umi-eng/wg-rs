@@ -83,29 +83,19 @@ fn borrowed_slice_tunnel_handshake_and_in_place_transport() {
         AllowedIp::v6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1), 128),
     ];
 
-    let mut peers_a = [Peer::new(
-        &mut crypto,
-        &priv_a,
-        PeerConfig {
-            public_key: pub_b,
-            preshared_key: Some(psk.clone()),
-            allowed_ips: ManagedSlice::Borrowed(&mut allowed_a),
-            persistent_keepalive: None,
-        },
-    )
-    .unwrap()];
+    let mut peers_a = [Peer::new(PeerConfig {
+        public_key: pub_b,
+        preshared_key: Some(psk.clone()),
+        allowed_ips: ManagedSlice::Borrowed(&mut allowed_a),
+        persistent_keepalive: None,
+    })];
 
-    let mut peers_b = [Peer::new(
-        &mut crypto,
-        &priv_b,
-        PeerConfig {
-            public_key: pub_a,
-            preshared_key: Some(psk),
-            allowed_ips: ManagedSlice::Borrowed(&mut allowed_b),
-            persistent_keepalive: None,
-        },
-    )
-    .unwrap()];
+    let mut peers_b = [Peer::new(PeerConfig {
+        public_key: pub_a,
+        preshared_key: Some(psk),
+        allowed_ips: ManagedSlice::Borrowed(&mut allowed_b),
+        persistent_keepalive: None,
+    })];
 
     let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
         Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
@@ -220,28 +210,18 @@ fn cookie_reply_under_load_and_retry() {
 
     let mut allowed_a = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
     let mut allowed_b = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
-    let mut peers_a = [Peer::new(
-        &mut crypto,
-        &priv_a,
-        PeerConfig {
-            public_key: pub_b,
-            preshared_key: None,
-            allowed_ips: ManagedSlice::Borrowed(&mut allowed_a),
-            persistent_keepalive: None,
-        },
-    )
-    .unwrap()];
-    let mut peers_b = [Peer::new(
-        &mut crypto,
-        &priv_b,
-        PeerConfig {
-            public_key: pub_a,
-            preshared_key: None,
-            allowed_ips: ManagedSlice::Borrowed(&mut allowed_b),
-            persistent_keepalive: None,
-        },
-    )
-    .unwrap()];
+    let mut peers_a = [Peer::new(PeerConfig {
+        public_key: pub_b,
+        preshared_key: None,
+        allowed_ips: ManagedSlice::Borrowed(&mut allowed_a),
+        persistent_keepalive: None,
+    })];
+    let mut peers_b = [Peer::new(PeerConfig {
+        public_key: pub_a,
+        preshared_key: None,
+        allowed_ips: ManagedSlice::Borrowed(&mut allowed_b),
+        persistent_keepalive: None,
+    })];
 
     let mut tun_a: Tunnel<'_, _> =
         Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
@@ -298,17 +278,12 @@ fn timers_drive_retransmit_and_rekey() {
     let pub_b = PublicKey(crypto.public_key(priv_b.as_bytes()));
 
     let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
-    let mut peers = [Peer::new(
-        &mut crypto,
-        &priv_a,
-        PeerConfig {
-            public_key: pub_b,
-            preshared_key: None,
-            allowed_ips: ManagedSlice::Borrowed(&mut allowed),
-            persistent_keepalive: Some(Duration::from_secs(25)),
-        },
-    )
-    .unwrap()];
+    let mut peers = [Peer::new(PeerConfig {
+        public_key: pub_b,
+        preshared_key: None,
+        allowed_ips: ManagedSlice::Borrowed(&mut allowed),
+        persistent_keepalive: Some(Duration::from_secs(25)),
+    })];
 
     let mut tun: Tunnel<'_, _> =
         Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers));

@@ -232,18 +232,12 @@ async fn main(spawner: Spawner) {
     let peer_pub = PublicKey(PEER_PUB);
 
     let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
-    let mut crypto = SoftwareCrypto;
-    let peer = Peer::new(
-        &mut crypto,
-        &local_priv,
-        PeerConfig {
-            public_key: peer_pub,
-            preshared_key: None,
-            allowed_ips: ManagedSlice::Borrowed(&mut allowed),
-            persistent_keepalive: Some(wg_proto::Duration::from_secs(25)),
-        },
-    )
-    .expect("valid WireGuard peer key");
+    let peer = Peer::new(PeerConfig {
+        public_key: peer_pub,
+        preshared_key: None,
+        allowed_ips: ManagedSlice::Borrowed(&mut allowed),
+        persistent_keepalive: Some(wg_proto::Duration::from_secs(25)),
+    });
 
     let mut peers = [peer];
     let tunnel = Tunnel::new(

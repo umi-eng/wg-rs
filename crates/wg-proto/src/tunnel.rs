@@ -2,6 +2,7 @@
 
 use crate::cookie::CookieError;
 use crate::cookie::CookieGenerator;
+use crate::cookie::derive_cookie_key;
 use crate::cookie::derive_mac1_key;
 use crate::cookie::verify_mac1;
 use crate::crypto::Crypto;
@@ -41,6 +42,7 @@ use crate::wire::WireError;
 use crate::wire::classify;
 use core::net::IpAddr;
 use managed::ManagedSlice;
+use zeroize::Zeroizing;
 
 /// Inbound handshakes within [`UNDER_LOAD_WINDOW`] that enable cookie mitigation.
 const UNDER_LOAD_HANDSHAKE_LIMIT: u32 = 8;
@@ -361,15 +363,19 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         }
         let local_index = self.alloc_index(rng)?;
         let msg = HandshakeInitiation::from_bytes_mut(out)?;
+        let peer_public = self.peers[peer_idx].public_key();
+        let static_dh =
+            Zeroizing::new(self.crypto.dh(self.local_private.as_bytes(), peer_public.as_bytes())?);
+        let mac1_key = derive_mac1_key(&mut self.crypto, peer_public.as_bytes());
         let peer = &mut self.peers[peer_idx];
 
         let pending = create_initiation(
             &mut self.crypto,
             rng,
             &self.local_public,
-            &peer.public_key(),
-            &peer.static_dh.0,
-            &peer.mac1_key,
+            &peer_public,
+            &static_dh,
+            &mac1_key,
             &mut peer.cookie,
             local_index,
             tai64n,
@@ -548,12 +554,16 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             .ok_or(TunnelError::Handshake(HandshakeError::UnknownPeer))?;
 
         let local_index = self.alloc_index(rng)?;
+        let peer_public = self.peers[peer_idx].public_key();
+        let static_dh =
+            Zeroizing::new(self.crypto.dh(self.local_private.as_bytes(), peer_public.as_bytes())?);
+        let mac1_key = derive_mac1_key(&mut self.crypto, peer_public.as_bytes());
         let peer = &mut self.peers[peer_idx];
 
         let ts = finish_consume_initiation(
             &mut self.crypto,
             &mut parsed,
-            &peer.static_dh.0,
+            &static_dh,
             &peer.last_timestamp,
         )?;
 
@@ -565,7 +575,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             rng,
             &parsed,
             &peer.preshared_key,
-            &peer.mac1_key,
+            &mac1_key,
             &mut peer.cookie,
             local_index,
             now,
@@ -676,13 +686,16 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         let msg = CookieReply::from_bytes(buf)?;
         let receiver_index = msg.receiver_index.get();
 
-        let peer = self
+        let peer_idx = self
             .peers
-            .iter_mut()
-            .find(|p| p.owns_index(receiver_index))
+            .iter()
+            .position(|p| p.owns_index(receiver_index))
             .ok_or(TunnelError::UnknownSession)?;
+        let peer_public = self.peers[peer_idx].public_key();
+        let cookie_key = derive_cookie_key(&mut self.crypto, peer_public.as_bytes());
+        let peer = &mut self.peers[peer_idx];
 
-        peer.cookie.consume_reply(&mut self.crypto, &peer.cookie_key, msg, now)?;
+        peer.cookie.consume_reply(&mut self.crypto, &cookie_key, msg, now)?;
         Ok(DecapResult::Done)
     }
 
@@ -858,23 +871,18 @@ mod tests {
 
     fn make_peer<'a>(
         crypto: &mut SoftwareCrypto,
-        local_private: &SecretKey,
+        _local_private: &SecretKey,
         remote_private: &[u8; 32],
         allowed_ips: &'a mut [AllowedIp],
         persistent_keepalive: Option<Duration>,
     ) -> Peer<'a, 4> {
         let remote_public = PublicKey(crypto.public_key(remote_private));
-        Peer::new(
-            crypto,
-            local_private,
-            PeerConfig {
-                public_key: remote_public,
-                preshared_key: None,
-                allowed_ips: ManagedSlice::Borrowed(allowed_ips),
-                persistent_keepalive,
-            },
-        )
-        .unwrap()
+        Peer::new(PeerConfig {
+            public_key: remote_public,
+            preshared_key: None,
+            allowed_ips: ManagedSlice::Borrowed(allowed_ips),
+            persistent_keepalive,
+        })
     }
 
     fn write_ipv4(buf: &mut [u8], src: [u8; 4], dst: [u8; 4], payload: &[u8]) -> usize {
@@ -1800,33 +1808,23 @@ mod tests {
         let pub_b = PublicKey(crypto_a.public_key(&PRIVATE_B));
 
         let mut allowed_a = all_ips();
-        let mut peers_a = [Peer::new(
-            &mut crypto_a,
-            &priv_a,
-            PeerConfig {
-                public_key: pub_b,
-                preshared_key: None,
-                allowed_ips: ManagedSlice::Borrowed(&mut allowed_a),
-                persistent_keepalive: None,
-            },
-        )
-        .unwrap()];
+        let mut peers_a = [Peer::new(PeerConfig {
+            public_key: pub_b,
+            preshared_key: None,
+            allowed_ips: ManagedSlice::Borrowed(&mut allowed_a),
+            persistent_keepalive: None,
+        })];
         let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
             Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
 
-        let mut crypto_b = CountingCrypto::default();
+        let crypto_b = CountingCrypto::default();
         let mut allowed_b = all_ips();
-        let mut peers_b = [Peer::new(
-            &mut crypto_b,
-            &priv_b,
-            PeerConfig {
-                public_key: pub_a,
-                preshared_key: None,
-                allowed_ips: ManagedSlice::Borrowed(&mut allowed_b),
-                persistent_keepalive: None,
-            },
-        )
-        .unwrap()];
+        let mut peers_b = [Peer::new(PeerConfig {
+            public_key: pub_a,
+            preshared_key: None,
+            allowed_ips: ManagedSlice::Borrowed(&mut allowed_b),
+            persistent_keepalive: None,
+        })];
         let mut tun_b: Tunnel<'_, CountingCrypto, 4> =
             Tunnel::new(crypto_b, priv_b, ManagedSlice::Borrowed(&mut peers_b));
         tun_b.set_under_load(true);

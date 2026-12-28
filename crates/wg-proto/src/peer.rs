@@ -1,10 +1,6 @@
 //! Per-peer WireGuard state (sessions, handshake, cookies, timers, AllowedIPs).
 
 use crate::cookie::CookieState;
-use crate::cookie::derive_cookie_key;
-use crate::cookie::derive_mac1_key;
-use crate::crypto::Crypto;
-use crate::crypto::CryptoError;
 use crate::crypto::PublicKey;
 use crate::crypto::SecretKey;
 use crate::noise::PendingInitiation;
@@ -19,7 +15,6 @@ use crate::timers::REJECT_AFTER_TIME;
 use crate::timers::TimerAction;
 use core::net::IpAddr;
 use managed::ManagedSlice;
-use zeroize::Zeroize;
 
 /// Configuration needed to instantiate a [`Peer`].
 pub struct PeerConfig<'a> {
@@ -38,9 +33,6 @@ pub struct Peer<'a, const REPLAY_WORDS: usize = 128> {
     /// Remote peer's static public key.
     pub(crate) public_key: PublicKey,
     pub(crate) preshared_key: SecretKey,
-    pub(crate) static_dh: StaticDh,
-    pub(crate) mac1_key: [u8; 32],
-    pub(crate) cookie_key: [u8; 32],
     /// CIDR prefixes routed to this peer.
     pub allowed_ips: ManagedSlice<'a, AllowedIp>,
     pub(crate) last_timestamp: Tai64n,
@@ -52,30 +44,12 @@ pub struct Peer<'a, const REPLAY_WORDS: usize = 128> {
     pub(crate) timers: PeerTimers,
 }
 
-pub(crate) struct StaticDh(pub [u8; 32]);
-
-impl Drop for StaticDh {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
-
 impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
-    /// Creates a peer and precomputes static DH, MAC1 key, and cookie key.
-    pub fn new<C: Crypto>(
-        crypto: &mut C,
-        local_private: &SecretKey,
-        config: PeerConfig<'a>,
-    ) -> Result<Self, CryptoError> {
-        let static_dh = crypto.dh(local_private.as_bytes(), config.public_key.as_bytes())?;
-        let mac1_key = derive_mac1_key(crypto, config.public_key.as_bytes());
-        let cookie_key = derive_cookie_key(crypto, config.public_key.as_bytes());
-        Ok(Self {
+    /// Creates a peer with default runtime state.
+    pub fn new(config: PeerConfig<'a>) -> Self {
+        Self {
             public_key: config.public_key,
             preshared_key: config.preshared_key.unwrap_or(SecretKey::ZERO),
-            static_dh: StaticDh(static_dh),
-            mac1_key,
-            cookie_key,
             allowed_ips: config.allowed_ips,
             last_timestamp: Tai64n::ZERO,
             pending: None,
@@ -84,7 +58,7 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
             next: None,
             cookie: CookieState::new(),
             timers: PeerTimers::new(config.persistent_keepalive),
-        })
+        }
     }
 
     /// Returns the remote peer's static public key.
@@ -194,8 +168,7 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
 #[cfg(all(test, feature = "software-crypto"))]
 mod tests {
     use super::*;
-    use crate::cookie::derive_cookie_key;
-    use crate::cookie::derive_mac1_key;
+    use crate::crypto::Crypto;
     use crate::crypto::SoftwareCrypto;
     use crate::timers::REJECT_AFTER_TIME;
     use crate::timers::REKEY_AFTER_TIME;
@@ -204,7 +177,6 @@ mod tests {
     use core::net::Ipv4Addr;
     use core::net::Ipv6Addr;
 
-    const LOCAL_PRIVATE: [u8; 32] = [0x01; 32];
     const REMOTE_PRIVATE: [u8; 32] = [0x02; 32];
 
     fn t(secs: u64) -> Instant {
@@ -216,19 +188,13 @@ mod tests {
         allowed: &'a mut [AllowedIp],
         persistent_keepalive: Option<Duration>,
     ) -> Peer<'a, 4> {
-        let local_private = SecretKey::from(LOCAL_PRIVATE);
         let remote_public = PublicKey(crypto.public_key(&REMOTE_PRIVATE));
-        Peer::new(
-            crypto,
-            &local_private,
-            PeerConfig {
-                public_key: remote_public,
-                preshared_key: None,
-                allowed_ips: ManagedSlice::Borrowed(allowed),
-                persistent_keepalive,
-            },
-        )
-        .unwrap()
+        Peer::new(PeerConfig {
+            public_key: remote_public,
+            preshared_key: None,
+            allowed_ips: ManagedSlice::Borrowed(allowed),
+            persistent_keepalive,
+        })
     }
 
     fn session(
@@ -241,15 +207,13 @@ mod tests {
     }
 
     #[test]
-    fn new_derives_static_secrets_and_defaults() {
+    fn new_sets_defaults() {
         let mut crypto = SoftwareCrypto;
         let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
         let mut peer = new_peer(&mut crypto, &mut allowed, None);
         let remote = peer.public_key();
 
-        assert_eq!(peer.static_dh.0, crypto.dh(&LOCAL_PRIVATE, remote.as_bytes()).unwrap());
-        assert_eq!(peer.mac1_key, derive_mac1_key(&mut crypto, remote.as_bytes()));
-        assert_eq!(peer.cookie_key, derive_cookie_key(&mut crypto, remote.as_bytes()));
+        assert_eq!(remote, PublicKey(crypto.public_key(&REMOTE_PRIVATE)));
         assert_eq!(peer.preshared_key.as_bytes(), &[0u8; 32], "no PSK means zeros");
         assert_eq!(peer.last_timestamp, Tai64n::ZERO);
         assert_eq!(peer.allowed_ips.len(), 1);

@@ -26,16 +26,12 @@ use xarxa::Stack;
 let mut crypto = SoftwareCrypto;
 let local = SecretKey::from([0u8; 32]);
 let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
-let peer = Peer::new(
-    &mut crypto,
-    &local,
-    PeerConfig {
-        public_key: PublicKey([0u8; 32]),
-        preshared_key: None,
-        allowed_ips: ManagedSlice::Borrowed(&mut allowed),
-        persistent_keepalive: None,
-    },
-)?;
+let peer = Peer::new(PeerConfig {
+    public_key: PublicKey([0u8; 32]),
+    preshared_key: None,
+    allowed_ips: ManagedSlice::Borrowed(&mut allowed),
+    persistent_keepalive: None,
+});
 let mut peers = [peer];
 let tunnel = Tunnel::new(crypto, local, ManagedSlice::Borrowed(&mut peers));
 

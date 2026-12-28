@@ -17,6 +17,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `Peer` no longer stores precomputed static DH, MAC1, or cookie keys; they are derived on demand, saving 96 bytes per peer. `Peer::new` no longer takes a crypto backend or local private key and is infallible.
 - `Peer::public_key` is now private; use `Peer::public_key()`.
 - `PeerTimers::on_data_sent` no longer takes an `is_keepalive` parameter.
 - Expired `previous` and `next` sessions are pruned and their expiry is included in `next_deadline`.

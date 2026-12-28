@@ -242,18 +242,12 @@ mod app {
 
         let state = ctx.local.state.write(cyw43::State::new());
         let allowed = ctx.local.allowed;
-        let mut crypto = SoftwareCrypto;
-        let peer = Peer::new(
-            &mut crypto,
-            &local_priv,
-            PeerConfig {
-                public_key: peer_pub,
-                preshared_key: None,
-                allowed_ips: ManagedSlice::Borrowed(&mut allowed[..]),
-                persistent_keepalive: Some(wg_proto::Duration::from_secs(25)),
-            },
-        )
-        .expect("valid WireGuard peer key");
+        let peer = Peer::new(PeerConfig {
+            public_key: peer_pub,
+            preshared_key: None,
+            allowed_ips: ManagedSlice::Borrowed(&mut allowed[..]),
+            persistent_keepalive: Some(wg_proto::Duration::from_secs(25)),
+        });
 
         let peers = ctx.local.peers.write([peer]);
         let tunnel = Tunnel::new(
