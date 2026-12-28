@@ -15,6 +15,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Updated tests for the `wg-proto` `Tunnel::new` session pool argument.
 - Default `WgDevice` `REPLAY_WORDS` reduced from 128 to 16.
 - Updated tests for the `wg-proto` `Peer::new` API change.
 - `take_tx_error` and `take_handshake_needed` now return queued entries instead of only the last one.
