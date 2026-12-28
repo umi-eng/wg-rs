@@ -6,12 +6,13 @@ const BITS_PER_WORD: u64 = 64;
 
 /// Sliding-window anti-replay bitmap.
 ///
-/// Defaults to 128 words (8192 bits, 1024 bytes), matching wireguard-go.
-/// Smaller embedded targets may reduce `WORDS` (must be a power of two >= 1);
-/// any other value is a compile-time error.
+/// Defaults to 16 words (960 bits, 136 bytes), suitable for Wi-Fi/MCU links.
+/// Use `WORDS = 128` (8192 bits, 1024 bytes) to match wireguard-go on
+/// gateways/servers. `WORDS` must be a power of two >= 1; any other value is a
+/// compile-time error.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct ReplayFilter<const WORDS: usize = 128> {
+pub struct ReplayFilter<const WORDS: usize = 16> {
     last: u64,
     bitmap: [u64; WORDS],
 }
@@ -104,7 +105,7 @@ mod tests {
     }
 
     #[test]
-    fn default_window_matches_wireguard_go() {
+    fn wireguard_go_window_matches() {
         let mut f = ReplayFilter::<128>::new();
         let window = 127 * 64;
         assert!(f.update(window + 10));

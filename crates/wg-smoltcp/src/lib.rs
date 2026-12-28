@@ -99,7 +99,7 @@ pub struct WgDevice<
     C: Crypto,
     const MTU: usize = DEFAULT_MTU,
     const BUF_SIZE: usize = 1488,
-    const REPLAY_WORDS: usize = 128,
+    const REPLAY_WORDS: usize = 16,
 > {
     tunnel: Tunnel<'a, C, REPLAY_WORDS>,
     rx_buf: [u8; BUF_SIZE],

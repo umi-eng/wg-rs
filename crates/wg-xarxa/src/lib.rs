@@ -224,7 +224,7 @@ pub struct WgDriver<
     'a,
     C: Crypto,
     R: Random,
-    const REPLAY_WORDS: usize = 128,
+    const REPLAY_WORDS: usize = 16,
     const N: usize = DEFAULT_QUEUE_LEN,
 > {
     tunnel: Tunnel<'a, C, REPLAY_WORDS>,

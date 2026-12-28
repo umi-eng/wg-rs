@@ -17,6 +17,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Default `REPLAY_WORDS` reduced from 128 to 16 (960-bit replay window, 136 B per session), saving 896 B per session. Use `128` to match wireguard-go on gateways/servers.
 - `Peer` no longer stores precomputed static DH, MAC1, or cookie keys; they are derived on demand, saving 96 bytes per peer. `Peer::new` no longer takes a crypto backend or local private key and is infallible.
 - `Peer::public_key` is now private; use `Peer::public_key()`.
 - `PeerTimers::on_data_sent` no longer takes an `is_keepalive` parameter.

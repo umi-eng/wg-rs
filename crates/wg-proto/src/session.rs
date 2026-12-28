@@ -73,7 +73,7 @@ impl From<CryptoError> for SessionError {
 }
 
 /// Transport keypair and per-session anti-replay state.
-pub struct Session<const REPLAY_WORDS: usize = 128> {
+pub struct Session<const REPLAY_WORDS: usize = 16> {
     /// Local receiver index.
     pub local_index: u32,
     /// Remote receiver index.
