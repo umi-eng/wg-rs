@@ -22,6 +22,7 @@ use crate::routing::RoutingError;
 use crate::routing::parse_inner_ip;
 use crate::session::Session;
 use crate::session::SessionError;
+use crate::session::SessionPool;
 use crate::time::Duration;
 use crate::time::Instant;
 use crate::time::Tai64n;
@@ -61,6 +62,8 @@ pub enum TunnelError {
     DisallowedSourceIp,
     /// Transport or cookie packet references an unknown session index.
     UnknownSession,
+    /// The shared session pool has no free slot.
+    SessionPoolFull,
     /// Caller-provided buffer is too small.
     BufferTooSmall,
     /// A decrypted packet is still staged in the RX buffer.
@@ -86,6 +89,7 @@ impl core::fmt::Display for TunnelError {
             Self::NoRoute => f.write_str("no route to peer"),
             Self::DisallowedSourceIp => f.write_str("disallowed source IP"),
             Self::UnknownSession => f.write_str("unknown session"),
+            Self::SessionPoolFull => f.write_str("session pool full"),
             Self::BufferTooSmall => f.write_str("buffer too small"),
             Self::RxBufferFull => f.write_str("RX buffer full"),
             Self::Wire(e) => write!(f, "wire error: {e}"),
@@ -223,6 +227,7 @@ pub struct Tunnel<'a, C: Crypto, const REPLAY_WORDS: usize = 16> {
     local_mac1_key: [u8; 32],
     cookie_gen: CookieGenerator,
     peers: ManagedSlice<'a, Peer<'a, REPLAY_WORDS>>,
+    sessions: SessionPool<'a, REPLAY_WORDS>,
     under_load: bool,
     handshake_count: u32,
     handshake_window_start: Option<Instant>,
@@ -235,6 +240,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         mut crypto: C,
         local_private: SecretKey,
         peers: ManagedSlice<'a, Peer<'a, REPLAY_WORDS>>,
+        sessions: ManagedSlice<'a, Option<Session<REPLAY_WORDS>>>,
     ) -> Self {
         let local_public = PublicKey(crypto.public_key(local_private.as_bytes()));
         let local_mac1_key = derive_mac1_key(&mut crypto, local_public.as_bytes());
@@ -245,6 +251,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             local_mac1_key,
             cookie_gen,
             peers,
+            sessions: SessionPool::new(sessions),
             under_load: false,
             handshake_count: 0,
             handshake_window_start: None,
@@ -265,6 +272,11 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
     /// Returns the configured peers mutably.
     pub fn peers_mut(&mut self) -> &mut [Peer<'a, REPLAY_WORDS>] {
         &mut self.peers
+    }
+
+    /// Returns `true` if `peer_idx` has a current session that has not expired at `now`.
+    pub fn has_active_session(&self, peer_idx: usize, now: Instant) -> bool {
+        self.peers.get(peer_idx).is_some_and(|peer| peer.has_active_session(&self.sessions, now))
     }
 
     /// Returns the crypto backend mutably.
@@ -337,13 +349,13 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         for _ in 0..16 {
             rng.try_fill_bytes(&mut bytes)?;
             let idx = u32::from_le_bytes(bytes);
-            if idx != 0 && !self.peers.iter().any(|p| p.owns_index(idx)) {
+            if idx != 0 && !self.peers.iter().any(|p| p.owns_index(&self.sessions, idx)) {
                 return Ok(idx);
             }
         }
         // Fallback linear probe if RNG returned colliding values.
         let mut idx = u32::from_le_bytes(bytes).max(1);
-        while self.peers.iter().any(|p| p.owns_index(idx)) {
+        while self.peers.iter().any(|p| p.owns_index(&self.sessions, idx)) {
             idx = idx.wrapping_add(1).max(1);
         }
         Ok(idx)
@@ -435,7 +447,11 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
     ) -> Result<EncapResult, TunnelError> {
         let peer = self.peers.get_mut(peer_idx).ok_or(TunnelError::InvalidPeerIndex)?;
 
-        let Some(session) = peer.current.as_mut() else {
+        let Some(slot) = peer.current else {
+            peer.timers.request_rekey();
+            return Ok(EncapResult::NeedsHandshake { peer_idx });
+        };
+        let Some(session) = self.sessions.get_mut(slot) else {
             peer.timers.request_rekey();
             return Ok(EncapResult::NeedsHandshake { peer_idx });
         };
@@ -591,7 +607,9 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             now,
             false,
         );
-        peer.install_responder_session(session);
+        if !peer.install_responder_session(&mut self.sessions, session) {
+            return Err(TunnelError::SessionPoolFull);
+        }
 
         Ok(DecapResult::SendReply { peer_idx: Some(peer_idx), len: HANDSHAKE_RESP_SIZE })
     }
@@ -672,7 +690,9 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
             return Err(TunnelError::BufferTooSmall);
         }
         let len = session.encrypt_in_place(&mut self.crypto, reply_buf, 0, now)?;
-        peer.install_initiator_session(session);
+        if !peer.install_initiator_session(&mut self.sessions, session) {
+            return Err(TunnelError::SessionPoolFull);
+        }
         peer.timers.on_data_sent(now);
 
         Ok(DecapResult::SendReply { peer_idx: Some(peer_idx), len })
@@ -689,7 +709,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
         let peer_idx = self
             .peers
             .iter()
-            .position(|p| p.owns_index(receiver_index))
+            .position(|p| p.owns_index(&self.sessions, receiver_index))
             .ok_or(TunnelError::UnknownSession)?;
         let peer_public = self.peers[peer_idx].public_key();
         let cookie_key = derive_cookie_key(&mut self.crypto, peer_public.as_bytes());
@@ -709,35 +729,47 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
 
         let mut found: Option<(usize, SessionSlot)> = None;
         for (idx, peer) in self.peers.iter().enumerate() {
-            if peer.current.as_ref().is_some_and(|s| s.local_index == receiver_index) {
+            if peer
+                .current
+                .and_then(|slot| self.sessions.get(slot))
+                .is_some_and(|s| s.local_index == receiver_index)
+            {
                 found = Some((idx, SessionSlot::Current));
                 break;
             }
-            if peer.next.as_ref().is_some_and(|s| s.local_index == receiver_index) {
+            if peer
+                .next
+                .and_then(|slot| self.sessions.get(slot))
+                .is_some_and(|s| s.local_index == receiver_index)
+            {
                 found = Some((idx, SessionSlot::Next));
                 break;
             }
-            if peer.previous.as_ref().is_some_and(|s| s.local_index == receiver_index) {
+            if peer
+                .previous
+                .and_then(|slot| self.sessions.get(slot))
+                .is_some_and(|s| s.local_index == receiver_index)
+            {
                 found = Some((idx, SessionSlot::Previous));
                 break;
             }
         }
 
         let (peer_idx, slot) = found.ok_or(TunnelError::UnknownSession)?;
-        let peer = &mut self.peers[peer_idx];
-
-        let session = match slot {
-            SessionSlot::Current => peer.current.as_mut(),
-            SessionSlot::Next => peer.next.as_mut(),
-            SessionSlot::Previous => peer.previous.as_mut(),
+        let session_slot = match slot {
+            SessionSlot::Current => self.peers[peer_idx].current,
+            SessionSlot::Next => self.peers[peer_idx].next,
+            SessionSlot::Previous => self.peers[peer_idx].previous,
         }
         .ok_or(TunnelError::UnknownSession)?;
 
+        let session = self.sessions.get_mut(session_slot).ok_or(TunnelError::UnknownSession)?;
         let padded_len = session.decrypt_in_place(&mut self.crypto, buf, now)?;
 
         if slot == SessionSlot::Next {
-            peer.confirm_next_session();
+            self.peers[peer_idx].confirm_next_session(&mut self.sessions);
         }
+        let peer = &mut self.peers[peer_idx];
 
         if padded_len == 0 {
             peer.timers.on_data_received(now, true);
@@ -765,7 +797,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
     /// all due events across peers.
     pub fn poll_timers(&mut self, now: Instant) -> Option<TunnelTimerEvent> {
         for (peer_idx, peer) in self.peers.iter_mut().enumerate() {
-            if let Some(action) = peer.poll_timers(now) {
+            if let Some(action) = peer.poll_timers(&mut self.sessions, now) {
                 return Some(TunnelTimerEvent { peer_idx, action });
             }
         }
@@ -774,7 +806,7 @@ impl<'a, C: Crypto, const REPLAY_WORDS: usize> Tunnel<'a, C, REPLAY_WORDS> {
 
     /// Returns the earliest future instant at which [`Self::poll_timers`] may fire.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.peers.iter().filter_map(|p| p.next_deadline()).min()
+        self.peers.iter().filter_map(|p| p.next_deadline(&self.sessions)).min()
     }
 }
 
@@ -869,6 +901,10 @@ mod tests {
         [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0), AllowedIp::v6(Ipv6Addr::UNSPECIFIED, 0)]
     }
 
+    fn empty_sessions<const W: usize, const N: usize>() -> [Option<Session<W>>; N] {
+        core::array::from_fn(|_| None)
+    }
+
     fn make_peer<'a>(
         crypto: &mut SoftwareCrypto,
         _local_private: &SecretKey,
@@ -949,9 +985,14 @@ mod tests {
             make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_0, None),
             make_peer(&mut crypto, &priv_a, &PRIVATE_C, &mut allowed_1, None),
         ];
+        let mut sessions = empty_sessions::<4, 3>();
 
-        let mut tun: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers));
+        let mut tun: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers),
+            ManagedSlice::Borrowed(&mut sessions),
+        );
 
         assert_eq!(tun.local_public_key(), pub_a);
         assert_eq!(tun.peers().len(), 2);
@@ -980,11 +1021,21 @@ mod tests {
         // B only accepts traffic sourced from A's configured address.
         let mut allowed_b = [AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 1), 32)];
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = StepRng(18);
         let mut rng_b = StepRng(19);
 
@@ -1044,11 +1095,21 @@ mod tests {
         let mut allowed_a = all_ips();
         let mut allowed_b = all_ips();
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = StepRng(50);
         let mut rng_b = StepRng(51);
         complete_handshake(&mut tun_a, &mut tun_b, &mut rng_a, &mut rng_b, t(10), tai(1, 0));
@@ -1087,11 +1148,21 @@ mod tests {
         let mut allowed_a = all_ips();
         let mut allowed_b = all_ips();
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = StepRng(30);
         let now = t(10);
 
@@ -1120,11 +1191,21 @@ mod tests {
         let mut allowed_a = all_ips();
         let mut allowed_b = all_ips();
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = StepRng(20);
         let mut rng_b = StepRng(21);
         let now = t(10);
@@ -1177,11 +1258,21 @@ mod tests {
         let mut allowed_a = all_ips();
         let mut allowed_b = all_ips();
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = StepRng(40);
         let mut rng_b = StepRng(41);
         let now = t(10);
@@ -1219,8 +1310,13 @@ mod tests {
         let priv_a = SecretKey::from(PRIVATE_A);
         let mut allowed = [AllowedIp::v4(Ipv4Addr::new(10, 0, 0, 2), 32)];
         let mut peers = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed, None)];
-        let mut tun: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers));
+        let mut sessions = empty_sessions::<4, 3>();
+        let mut tun: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers),
+            ManagedSlice::Borrowed(&mut sessions),
+        );
         let mut rng = StepRng(1);
         let now = t(10);
 
@@ -1287,11 +1383,21 @@ mod tests {
         let mut allowed_a = all_ips();
         let mut allowed_b = all_ips();
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = StepRng(5);
         let mut rng_b = StepRng(6);
 
@@ -1358,11 +1464,21 @@ mod tests {
         let mut allowed_a = all_ips();
         let mut allowed_b = all_ips();
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = StepRng(7);
         let mut rng_b = StepRng(8);
 
@@ -1396,7 +1512,8 @@ mod tests {
         assert!(!needs_rekey);
 
         // Either side rekeys once its send counter crosses the message limit.
-        tun_b.peers_mut()[0].current.as_mut().unwrap().send_nonce = REKEY_AFTER_MESSAGES;
+        let slot = tun_b.peers()[0].current.unwrap();
+        tun_b.sessions.get_mut(slot).unwrap().send_nonce = REKEY_AFTER_MESSAGES;
         let EncapResult::SendPacket { needs_rekey, .. } =
             tun_b.encapsulate(ip, &mut wire, t(11)).unwrap()
         else {
@@ -1413,11 +1530,21 @@ mod tests {
         let mut allowed_a = all_ips();
         let mut allowed_b = all_ips();
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = StepRng(11);
         let mut rng_b = StepRng(12);
 
@@ -1500,14 +1627,29 @@ mod tests {
         let mut allowed_b = all_ips();
         let mut allowed_c = all_ips();
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
+        let mut sessions_b = empty_sessions::<4, 3>();
         let mut peers_c = [make_peer(&mut crypto, &priv_c, &PRIVATE_B, &mut allowed_c, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
-        let mut tun_c: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_c, ManagedSlice::Borrowed(&mut peers_c));
+        let mut sessions_c = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
+        let mut tun_c: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_c,
+            ManagedSlice::Borrowed(&mut peers_c),
+            ManagedSlice::Borrowed(&mut sessions_c),
+        );
         let mut rng_a = StepRng(13);
         let mut rng_b = StepRng(14);
         let mut rng_c = StepRng(15);
@@ -1550,7 +1692,7 @@ mod tests {
             Err(TunnelError::BufferTooSmall)
         );
         assert!(
-            !tun_a.peers()[0].has_active_session(now),
+            !tun_a.has_active_session(0, now),
             "a short reply buffer must not install a session"
         );
 
@@ -1577,11 +1719,21 @@ mod tests {
         let mut allowed_a = all_ips();
         let mut allowed_b = all_ips();
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = StepRng(40);
         let mut rng_b = StepRng(41);
         let now = t(10);
@@ -1619,11 +1771,21 @@ mod tests {
         let mut allowed_a = all_ips();
         let mut allowed_b = all_ips();
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = StepRng(22);
         let mut rng_b = StepRng(23);
 
@@ -1653,11 +1815,21 @@ mod tests {
         let mut allowed_a = all_ips();
         let mut allowed_b = all_ips();
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = StepRng(16);
         let mut rng_b = StepRng(17);
         let now = t(10);
@@ -1724,7 +1896,7 @@ mod tests {
             tun_a.decapsulate_in_place(&mut resp, b"b", now, &mut rng_a, &mut confirm).unwrap(),
             DecapResult::SendReply { peer_idx: Some(0), len: TRANSPORT_OVERHEAD }
         );
-        assert!(tun_a.peers()[0].has_active_session(now));
+        assert!(tun_a.has_active_session(0, now));
     }
 
     /// Software backend wrapper that counts X25519 operations.
@@ -1814,8 +1986,13 @@ mod tests {
             allowed_ips: ManagedSlice::Borrowed(&mut allowed_a),
             persistent_keepalive: None,
         })];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
+        let mut sessions_a = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
 
         let crypto_b = CountingCrypto::default();
         let mut allowed_b = all_ips();
@@ -1825,8 +2002,13 @@ mod tests {
             allowed_ips: ManagedSlice::Borrowed(&mut allowed_b),
             persistent_keepalive: None,
         })];
-        let mut tun_b: Tunnel<'_, CountingCrypto, 4> =
-            Tunnel::new(crypto_b, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_b: Tunnel<'_, CountingCrypto, 4> = Tunnel::new(
+            crypto_b,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         tun_b.set_under_load(true);
         tun_b.crypto_mut().dh_calls = 0;
 
@@ -1886,11 +2068,21 @@ mod tests {
         let mut allowed_a = all_ips();
         let mut allowed_b = all_ips();
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = StepRng(26);
         let mut rng_b = StepRng(27);
         let now = t(10);
@@ -1997,16 +2189,27 @@ mod tests {
         let mut allowed_a = all_ips();
         let mut allowed_b = all_ips();
         let mut peers_a = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed_a, None)];
+        let mut sessions_a = empty_sessions::<4, 3>();
         let mut peers_b = [make_peer(&mut crypto, &priv_b, &PRIVATE_A, &mut allowed_b, None)];
-        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+        let mut sessions_b = empty_sessions::<4, 3>();
+        let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers_a),
+            ManagedSlice::Borrowed(&mut sessions_a),
+        );
+        let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_b,
+            ManagedSlice::Borrowed(&mut peers_b),
+            ManagedSlice::Borrowed(&mut sessions_b),
+        );
         let mut rng_a = StepRng(61);
         let mut rng_b = StepRng(62);
         complete_handshake(&mut tun_a, &mut tun_b, &mut rng_a, &mut rng_b, t(10), tai(1, 0));
 
-        tun_a.peers_mut()[0].current.as_mut().unwrap().send_nonce = REJECT_AFTER_MESSAGES;
+        let slot = tun_a.peers()[0].current.unwrap();
+        tun_a.sessions.get_mut(slot).unwrap().send_nonce = REJECT_AFTER_MESSAGES;
         let mut ip_buf = [0u8; 64];
         let ip_len = write_ipv4(&mut ip_buf, [10, 0, 0, 1], [10, 0, 0, 2], b"ping");
         let mut wire = [0u8; 128];
@@ -2042,8 +2245,13 @@ mod tests {
                 Some(Duration::from_secs(25)),
             ),
         ];
-        let mut tun: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers));
+        let mut sessions = empty_sessions::<4, 3>();
+        let mut tun: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers),
+            ManagedSlice::Borrowed(&mut sessions),
+        );
         let mut rng = StepRng(60);
         let now = t(10);
         let mut init = [0u8; HANDSHAKE_INIT_SIZE];
@@ -2067,8 +2275,13 @@ mod tests {
         let priv_a = SecretKey::from(PRIVATE_A);
         let mut allowed = all_ips();
         let mut peers = [make_peer(&mut crypto, &priv_a, &PRIVATE_B, &mut allowed, None)];
-        let mut tun: Tunnel<'_, SoftwareCrypto, 4> =
-            Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers));
+        let mut sessions = empty_sessions::<4, 3>();
+        let mut tun: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+            SoftwareCrypto,
+            priv_a,
+            ManagedSlice::Borrowed(&mut peers),
+            ManagedSlice::Borrowed(&mut sessions),
+        );
         let mut rng = FixedIndexRng;
 
         let mut init = [0u8; HANDSHAKE_INIT_SIZE];

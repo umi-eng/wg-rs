@@ -76,7 +76,12 @@ fn build_pair(
         persistent_keepalive: None,
     });
 
-    let wg_tunnel = Tunnel::new(SoftwareCrypto, wg_secret, ManagedSlice::Owned(vec![peer]));
+    let wg_tunnel = Tunnel::new(
+        SoftwareCrypto,
+        wg_secret,
+        ManagedSlice::Owned(vec![peer]),
+        ManagedSlice::Owned(vec![None, None, None]),
+    );
     let bt_tunnel = Tunn::new(bt_secret, BoringPub::from(*wg_pub.as_bytes()), psk, None, 1, None);
 
     (wg_tunnel, bt_tunnel)

@@ -24,6 +24,7 @@ use wg_proto::Tai64n;
 use wg_proto::TimerAction;
 use wg_proto::Tunnel;
 use wg_proto::TunnelError;
+use wg_proto::session::Session;
 use wg_proto::session::SessionError;
 use wg_proto::transport_packet_len;
 
@@ -97,10 +98,20 @@ fn borrowed_slice_tunnel_handshake_and_in_place_transport() {
         persistent_keepalive: None,
     })];
 
-    let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> =
-        Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-    let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> =
-        Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+    let mut sessions_a: [Option<Session<4>>; 3] = core::array::from_fn(|_| None);
+    let mut sessions_b: [Option<Session<4>>; 3] = core::array::from_fn(|_| None);
+    let mut tun_a: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+        SoftwareCrypto,
+        priv_a,
+        ManagedSlice::Borrowed(&mut peers_a),
+        ManagedSlice::Borrowed(&mut sessions_a),
+    );
+    let mut tun_b: Tunnel<'_, SoftwareCrypto, 4> = Tunnel::new(
+        SoftwareCrypto,
+        priv_b,
+        ManagedSlice::Borrowed(&mut peers_b),
+        ManagedSlice::Borrowed(&mut sessions_b),
+    );
 
     let mut rng_a = DeterministicRng(1);
     let mut rng_b = DeterministicRng(2);
@@ -138,7 +149,7 @@ fn borrowed_slice_tunnel_handshake_and_in_place_transport() {
         )
         .unwrap();
     assert_eq!(res, DecapResult::Keepalive { peer_idx: 0 });
-    assert!(tun_b.peers()[0].has_active_session(t0));
+    assert!(tun_b.has_active_session(0, t0));
 
     // 5. Bidirectional IPv4 and IPv6 packets, encrypted and decrypted in place.
     let v4 =
@@ -223,10 +234,20 @@ fn cookie_reply_under_load_and_retry() {
         persistent_keepalive: None,
     })];
 
-    let mut tun_a: Tunnel<'_, _> =
-        Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers_a));
-    let mut tun_b: Tunnel<'_, _> =
-        Tunnel::new(SoftwareCrypto, priv_b, ManagedSlice::Borrowed(&mut peers_b));
+    let mut sessions_a: [Option<Session<16>>; 3] = core::array::from_fn(|_| None);
+    let mut sessions_b: [Option<Session<16>>; 3] = core::array::from_fn(|_| None);
+    let mut tun_a: Tunnel<'_, _> = Tunnel::new(
+        SoftwareCrypto,
+        priv_a,
+        ManagedSlice::Borrowed(&mut peers_a),
+        ManagedSlice::Borrowed(&mut sessions_a),
+    );
+    let mut tun_b: Tunnel<'_, _> = Tunnel::new(
+        SoftwareCrypto,
+        priv_b,
+        ManagedSlice::Borrowed(&mut peers_b),
+        ManagedSlice::Borrowed(&mut sessions_b),
+    );
     tun_b.set_under_load(true);
 
     let mut rng_a = DeterministicRng(10);
@@ -285,8 +306,13 @@ fn timers_drive_retransmit_and_rekey() {
         persistent_keepalive: Some(Duration::from_secs(25)),
     })];
 
-    let mut tun: Tunnel<'_, _> =
-        Tunnel::new(SoftwareCrypto, priv_a, ManagedSlice::Borrowed(&mut peers));
+    let mut sessions: [Option<Session<16>>; 3] = core::array::from_fn(|_| None);
+    let mut tun: Tunnel<'_, _> = Tunnel::new(
+        SoftwareCrypto,
+        priv_a,
+        ManagedSlice::Borrowed(&mut peers),
+        ManagedSlice::Borrowed(&mut sessions),
+    );
     let mut rng = DeterministicRng(99);
     let t0 = Instant::from_secs(100);
 

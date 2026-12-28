@@ -85,8 +85,12 @@ impl Node {
             persistent_keepalive: None,
         });
 
-        let tunnel: Tunnel<'static, SoftwareCrypto> =
-            Tunnel::new(SoftwareCrypto, secret, ManagedSlice::Owned(vec![peer]));
+        let tunnel: Tunnel<'static, SoftwareCrypto> = Tunnel::new(
+            SoftwareCrypto,
+            secret,
+            ManagedSlice::Owned(vec![peer]),
+            ManagedSlice::Owned(vec![None, None, None]),
+        );
         let endpoints = ManagedSlice::Owned(vec![peer_endpoint]);
         let queues: &'static WgQueues = Box::leak(Box::new(WgQueues::new()));
         let driver = WgDriver::new(tunnel, endpoints, SystemRandom, queues);

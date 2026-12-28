@@ -7,12 +7,15 @@ use crate::noise::PendingInitiation;
 use crate::routing::AllowedIp;
 use crate::routing::longest_match;
 use crate::session::Session;
+use crate::session::SessionPool;
+use crate::session::SessionSlot;
 use crate::time::Duration;
 use crate::time::Instant;
 use crate::time::Tai64n;
 use crate::timers::PeerTimers;
 use crate::timers::REJECT_AFTER_TIME;
 use crate::timers::TimerAction;
+use core::marker::PhantomData;
 use core::net::IpAddr;
 use managed::ManagedSlice;
 
@@ -37,11 +40,15 @@ pub struct Peer<'a, const REPLAY_WORDS: usize = 16> {
     pub allowed_ips: ManagedSlice<'a, AllowedIp>,
     pub(crate) last_timestamp: Tai64n,
     pub(crate) pending: Option<PendingInitiation>,
-    pub(crate) current: Option<Session<REPLAY_WORDS>>,
-    pub(crate) previous: Option<Session<REPLAY_WORDS>>,
-    pub(crate) next: Option<Session<REPLAY_WORDS>>,
+    /// Handle to the active session in the tunnel's shared session pool.
+    pub(crate) current: Option<SessionSlot>,
+    /// Handle to the retired session still accepted for in-flight packets.
+    pub(crate) previous: Option<SessionSlot>,
+    /// Handle to an unconfirmed responder session awaiting key confirmation.
+    pub(crate) next: Option<SessionSlot>,
     pub(crate) cookie: CookieState,
     pub(crate) timers: PeerTimers,
+    _replay: PhantomData<[(); REPLAY_WORDS]>,
 }
 
 impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
@@ -58,6 +65,7 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
             next: None,
             cookie: CookieState::new(),
             timers: PeerTimers::new(config.persistent_keepalive),
+            _replay: PhantomData,
         }
     }
 
@@ -67,8 +75,12 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
     }
 
     /// Returns `true` if `current` holds a session that has not expired at `now`.
-    pub fn has_active_session(&self, now: Instant) -> bool {
-        self.current.as_ref().is_some_and(|s| !s.is_expired(now))
+    pub(crate) fn has_active_session(
+        &self,
+        sessions: &SessionPool<'_, REPLAY_WORDS>,
+        now: Instant,
+    ) -> bool {
+        self.current.and_then(|slot| sessions.get(slot)).is_some_and(|s| !s.is_expired(now))
     }
 
     pub(crate) fn longest_allowed_match(&self, ip: IpAddr) -> Option<u8> {
@@ -79,11 +91,12 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
         self.longest_allowed_match(src).is_some()
     }
 
-    pub(crate) fn owns_index(&self, idx: u32) -> bool {
+    pub(crate) fn owns_index(&self, sessions: &SessionPool<'_, REPLAY_WORDS>, idx: u32) -> bool {
         self.pending.as_ref().is_some_and(|p| p.local_index == idx)
-            || self.current.as_ref().is_some_and(|s| s.local_index == idx)
-            || self.previous.as_ref().is_some_and(|s| s.local_index == idx)
-            || self.next.as_ref().is_some_and(|s| s.local_index == idx)
+            || [self.current, self.previous, self.next]
+                .into_iter()
+                .flatten()
+                .any(|slot| sessions.get(slot).is_some_and(|s| s.local_index == idx))
     }
 
     /// Promotes a newly negotiated initiator session directly to `current`.
@@ -92,74 +105,120 @@ impl<'a, const REPLAY_WORDS: usize> Peer<'a, REPLAY_WORDS> {
     /// flight on it can be received. An unconfirmed responder session in `next`
     /// is left in place: both sides may have initiated concurrently, and the
     /// peer is allowed to confirm it later.
-    pub(crate) fn install_initiator_session(&mut self, session: Session<REPLAY_WORDS>) {
-        self.previous = self.current.take();
-        self.current = Some(session);
+    pub(crate) fn install_initiator_session(
+        &mut self,
+        sessions: &mut SessionPool<'_, REPLAY_WORDS>,
+        session: Session<REPLAY_WORDS>,
+    ) -> bool {
+        let Some(slot) = sessions.alloc(session) else {
+            return false;
+        };
+        let old_previous = self.previous;
+        self.previous = self.current;
+        self.current = Some(slot);
+        if let Some(old) = old_previous {
+            sessions.free(old);
+        }
         self.pending = None;
         self.timers.on_handshake_complete();
+        true
     }
 
     /// Installs a responder session into `next` pending key confirmation.
     ///
     /// An existing unconfirmed session is demoted to `previous` rather than
     /// dropped, so a peer cannot churn initiations to make it unreachable.
-    pub(crate) fn install_responder_session(&mut self, session: Session<REPLAY_WORDS>) {
-        if let Some(old) = self.next.take() {
-            self.previous = Some(old);
+    pub(crate) fn install_responder_session(
+        &mut self,
+        sessions: &mut SessionPool<'_, REPLAY_WORDS>,
+        session: Session<REPLAY_WORDS>,
+    ) -> bool {
+        let Some(slot) = sessions.alloc(session) else {
+            return false;
+        };
+        if let Some(old_next) = self.next.replace(slot) {
+            if let Some(old_previous) = self.previous.replace(old_next) {
+                sessions.free(old_previous);
+            }
         }
-        self.next = Some(session);
+        true
     }
 
     /// Promotes `next` to `current` upon receiving the first authenticated packet on `next`.
-    pub(crate) fn confirm_next_session(&mut self) {
+    pub(crate) fn confirm_next_session(&mut self, sessions: &mut SessionPool<'_, REPLAY_WORDS>) {
         if let Some(next) = self.next.take() {
-            self.previous = self.current.take();
+            let old_previous = self.previous;
+            self.previous = self.current;
             self.current = Some(next);
+            if let Some(old) = old_previous {
+                sessions.free(old);
+            }
             self.timers.on_handshake_complete();
         }
     }
 
     /// Zeroes all session keys and pending handshake state.
-    pub fn zero_keys(&mut self) {
-        self.current = None;
-        self.previous = None;
-        self.next = None;
+    pub(crate) fn zero_keys(&mut self, sessions: &mut SessionPool<'_, REPLAY_WORDS>) {
+        for slot in
+            [self.current.take(), self.previous.take(), self.next.take()].into_iter().flatten()
+        {
+            sessions.free(slot);
+        }
         self.pending = None;
         self.timers.reset();
     }
 
-    pub(crate) fn poll_timers(&mut self, now: Instant) -> Option<TimerAction> {
-        self.prune_expired_sessions(now);
-        let (created, is_init, nonce) = match &self.current {
+    pub(crate) fn poll_timers(
+        &mut self,
+        sessions: &mut SessionPool<'_, REPLAY_WORDS>,
+        now: Instant,
+    ) -> Option<TimerAction> {
+        self.prune_expired_sessions(sessions, now);
+        let (created, is_init, nonce) = match self.current.and_then(|slot| sessions.get(slot)) {
             Some(s) => (Some(s.created_at), s.is_initiator, s.send_nonce),
             None => (None, false, 0),
         };
         let has_any = self.current.is_some() || self.previous.is_some() || self.next.is_some();
         let action = self.timers.poll(now, created, is_init, nonce, has_any);
         if action == Some(TimerAction::ZeroKeys) {
-            self.zero_keys();
+            self.zero_keys(sessions);
         }
         action
     }
 
-    fn prune_expired_sessions(&mut self, now: Instant) {
-        if self.previous.as_ref().is_some_and(|s| s.is_expired(now)) {
-            self.previous = None;
+    fn prune_expired_sessions(
+        &mut self,
+        sessions: &mut SessionPool<'_, REPLAY_WORDS>,
+        now: Instant,
+    ) {
+        if let Some(slot) = self.previous {
+            if sessions.get(slot).is_some_and(|s| s.is_expired(now)) {
+                self.previous = None;
+                sessions.free(slot);
+            }
         }
-        if self.next.as_ref().is_some_and(|s| s.is_expired(now)) {
-            self.next = None;
+        if let Some(slot) = self.next {
+            if sessions.get(slot).is_some_and(|s| s.is_expired(now)) {
+                self.next = None;
+                sessions.free(slot);
+            }
         }
     }
 
-    pub(crate) fn next_deadline(&self) -> Option<Instant> {
-        let (created, is_init) = match &self.current {
+    pub(crate) fn next_deadline(
+        &self,
+        sessions: &SessionPool<'_, REPLAY_WORDS>,
+    ) -> Option<Instant> {
+        let (created, is_init) = match self.current.and_then(|slot| sessions.get(slot)) {
             Some(s) => (Some(s.created_at), s.is_initiator),
             None => (None, false),
         };
         let mut deadline = self.timers.next_deadline(created, is_init);
-        for session in [self.previous.as_ref(), self.next.as_ref()].into_iter().flatten() {
-            let expiry = session.created_at.saturating_add(REJECT_AFTER_TIME);
-            deadline = Some(deadline.map_or(expiry, |d| d.min(expiry)));
+        for slot in [self.previous, self.next].into_iter().flatten() {
+            if let Some(session) = sessions.get(slot) {
+                let expiry = session.created_at.saturating_add(REJECT_AFTER_TIME);
+                deadline = Some(deadline.map_or(expiry, |d| d.min(expiry)));
+            }
         }
         deadline
     }
@@ -206,11 +265,17 @@ mod tests {
         Session::new(local_index, remote_index, [0x11; 32], [0x22; 32], created_at, is_initiator)
     }
 
+    fn new_pool(slots: &mut [Option<Session<4>>]) -> SessionPool<'_, 4> {
+        SessionPool::new(ManagedSlice::Borrowed(slots))
+    }
+
     #[test]
     fn new_sets_defaults() {
         let mut crypto = SoftwareCrypto;
         let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
         let mut peer = new_peer(&mut crypto, &mut allowed, None);
+        let mut slots = [None, None, None, None];
+        let mut sessions = new_pool(&mut slots);
         let remote = peer.public_key();
 
         assert_eq!(remote, PublicKey(crypto.public_key(&REMOTE_PRIVATE)));
@@ -227,10 +292,10 @@ mod tests {
 
         assert!(peer.pending.is_none());
         assert!(peer.current.is_none());
-        assert!(!peer.has_active_session(t(0)));
-        assert!(!peer.owns_index(7));
-        assert_eq!(peer.poll_timers(t(0)), None);
-        assert_eq!(peer.next_deadline(), None);
+        assert!(!peer.has_active_session(&sessions, t(0)));
+        assert!(!peer.owns_index(&sessions, 7));
+        assert_eq!(peer.poll_timers(&mut sessions, t(0)), None);
+        assert_eq!(peer.next_deadline(&sessions), None);
     }
 
     #[test]
@@ -238,42 +303,44 @@ mod tests {
         let mut crypto = SoftwareCrypto;
         let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
         let mut peer = new_peer(&mut crypto, &mut allowed, None);
+        let mut slots = [None, None, None, None];
+        let mut sessions = new_pool(&mut slots);
 
-        peer.install_initiator_session(session(10, 20, t(0), true));
-        assert_eq!(peer.current.as_ref().unwrap().local_index, 10);
-        assert!(peer.owns_index(10));
+        assert!(peer.install_initiator_session(&mut sessions, session(10, 20, t(0), true)));
+        assert_eq!(sessions.get(peer.current.unwrap()).unwrap().local_index, 10);
+        assert!(peer.owns_index(&sessions, 10));
         assert!(peer.pending.is_none());
 
         // A responder session waits in `next` until key confirmation arrives.
-        peer.install_responder_session(session(30, 40, t(0), false));
-        assert_eq!(peer.next.as_ref().unwrap().local_index, 30);
-        assert!(peer.owns_index(30));
-        assert_eq!(peer.current.as_ref().unwrap().local_index, 10);
+        assert!(peer.install_responder_session(&mut sessions, session(30, 40, t(0), false)));
+        assert_eq!(sessions.get(peer.next.unwrap()).unwrap().local_index, 30);
+        assert!(peer.owns_index(&sessions, 30));
+        assert_eq!(sessions.get(peer.current.unwrap()).unwrap().local_index, 10);
 
         // A newer initiation demotes the unconfirmed session instead of dropping it.
-        peer.install_responder_session(session(35, 45, t(0), false));
-        assert_eq!(peer.next.as_ref().unwrap().local_index, 35);
-        assert_eq!(peer.previous.as_ref().unwrap().local_index, 30);
-        assert!(peer.owns_index(30));
+        assert!(peer.install_responder_session(&mut sessions, session(35, 45, t(0), false)));
+        assert_eq!(sessions.get(peer.next.unwrap()).unwrap().local_index, 35);
+        assert_eq!(sessions.get(peer.previous.unwrap()).unwrap().local_index, 30);
+        assert!(peer.owns_index(&sessions, 30));
 
-        peer.confirm_next_session();
-        assert_eq!(peer.current.as_ref().unwrap().local_index, 35);
-        assert_eq!(peer.previous.as_ref().unwrap().local_index, 10);
+        peer.confirm_next_session(&mut sessions);
+        assert_eq!(sessions.get(peer.current.unwrap()).unwrap().local_index, 35);
+        assert_eq!(sessions.get(peer.previous.unwrap()).unwrap().local_index, 10);
         assert!(peer.next.is_none());
 
         // A new initiator session keeps `current` as `previous` and leaves an
         // unconfirmed responder session in `next`.
-        peer.install_responder_session(session(40, 50, t(0), false));
-        peer.install_initiator_session(session(60, 70, t(0), true));
-        assert_eq!(peer.current.as_ref().unwrap().local_index, 60);
-        assert_eq!(peer.previous.as_ref().unwrap().local_index, 35);
-        assert_eq!(peer.next.as_ref().unwrap().local_index, 40);
+        assert!(peer.install_responder_session(&mut sessions, session(40, 50, t(0), false)));
+        assert!(peer.install_initiator_session(&mut sessions, session(60, 70, t(0), true)));
+        assert_eq!(sessions.get(peer.current.unwrap()).unwrap().local_index, 60);
+        assert_eq!(sessions.get(peer.previous.unwrap()).unwrap().local_index, 35);
+        assert_eq!(sessions.get(peer.next.unwrap()).unwrap().local_index, 40);
 
-        peer.zero_keys();
+        peer.zero_keys(&mut sessions);
         assert!(peer.current.is_none());
         assert!(peer.previous.is_none());
         assert!(peer.next.is_none());
-        assert!(!peer.owns_index(60));
+        assert!(!peer.owns_index(&sessions, 60));
     }
 
     #[test]
@@ -281,11 +348,16 @@ mod tests {
         let mut crypto = SoftwareCrypto;
         let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
         let mut peer = new_peer(&mut crypto, &mut allowed, None);
+        let mut slots = [None, None, None, None];
+        let mut sessions = new_pool(&mut slots);
 
-        peer.install_initiator_session(session(1, 2, t(100), true));
-        assert!(peer.has_active_session(t(100)));
-        assert!(peer.has_active_session(t(100).saturating_add(Duration(REJECT_AFTER_TIME.0 - 1))));
-        assert!(!peer.has_active_session(t(100).saturating_add(REJECT_AFTER_TIME)));
+        assert!(peer.install_initiator_session(&mut sessions, session(1, 2, t(100), true)));
+        assert!(peer.has_active_session(&sessions, t(100)));
+        assert!(peer.has_active_session(
+            &sessions,
+            t(100).saturating_add(Duration(REJECT_AFTER_TIME.0 - 1))
+        ));
+        assert!(!peer.has_active_session(&sessions, t(100).saturating_add(REJECT_AFTER_TIME)));
     }
 
     #[test]
@@ -293,21 +365,23 @@ mod tests {
         let mut crypto = SoftwareCrypto;
         let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
         let mut peer = new_peer(&mut crypto, &mut allowed, None);
+        let mut slots = [None, None, None, None];
+        let mut sessions = new_pool(&mut slots);
 
-        peer.install_initiator_session(session(1, 2, t(100), true));
-        assert_eq!(peer.next_deadline(), Some(t(100).saturating_add(REKEY_AFTER_TIME)));
-        assert_eq!(peer.poll_timers(t(100).saturating_add(Duration(1))), None);
+        assert!(peer.install_initiator_session(&mut sessions, session(1, 2, t(100), true)));
+        assert_eq!(peer.next_deadline(&sessions), Some(t(100).saturating_add(REKEY_AFTER_TIME)));
+        assert_eq!(peer.poll_timers(&mut sessions, t(100).saturating_add(Duration(1))), None);
         assert_eq!(
-            peer.poll_timers(t(100).saturating_add(REKEY_AFTER_TIME)),
+            peer.poll_timers(&mut sessions, t(100).saturating_add(REKEY_AFTER_TIME)),
             Some(TimerAction::SendHandshakeInitiation)
         );
 
         // A responder does not rekey on the initiator schedule.
-        peer.zero_keys();
-        peer.install_responder_session(session(3, 4, t(100), false));
-        peer.confirm_next_session();
+        peer.zero_keys(&mut sessions);
+        assert!(peer.install_responder_session(&mut sessions, session(3, 4, t(100), false)));
+        peer.confirm_next_session(&mut sessions);
         assert_eq!(
-            peer.next_deadline(),
+            peer.next_deadline(&sessions),
             Some(t(100).saturating_add(Duration(REJECT_AFTER_TIME.0 * 3)))
         );
     }
@@ -317,11 +391,16 @@ mod tests {
         let mut crypto = SoftwareCrypto;
         let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
         let mut peer = new_peer(&mut crypto, &mut allowed, None);
+        let mut slots = [None, None, None, None];
+        let mut sessions = new_pool(&mut slots);
 
-        peer.current = Some(session(1, 2, t(0), false));
+        peer.current = Some(sessions.alloc(session(1, 2, t(0), false)).unwrap());
         peer.timers.on_handshake_initiated(t(0));
 
-        assert_eq!(peer.poll_timers(t(REKEY_ATTEMPT_TIME.as_secs())), Some(TimerAction::ZeroKeys));
+        assert_eq!(
+            peer.poll_timers(&mut sessions, t(REKEY_ATTEMPT_TIME.as_secs())),
+            Some(TimerAction::ZeroKeys)
+        );
         assert!(peer.current.is_none());
     }
 
@@ -330,13 +409,15 @@ mod tests {
         let mut crypto = SoftwareCrypto;
         let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
         let mut peer = new_peer(&mut crypto, &mut allowed, Some(Duration::from_secs(25)));
+        let mut slots = [None, None, None, None];
+        let mut sessions = new_pool(&mut slots);
 
-        peer.install_initiator_session(session(1, 2, t(0), true));
+        assert!(peer.install_initiator_session(&mut sessions, session(1, 2, t(0), true)));
         peer.timers.on_data_sent(t(1));
         peer.timers.on_data_received(t(2), false);
         peer.timers.request_rekey();
 
-        peer.zero_keys();
+        peer.zero_keys(&mut sessions);
 
         assert!(peer.current.is_none());
         assert_eq!(peer.timers.last_sent_data, None);
@@ -345,7 +426,7 @@ mod tests {
         assert!(!peer.timers.rekey_requested);
         assert_eq!(peer.timers.persistent_keepalive, Some(Duration::from_secs(25)));
         assert_eq!(
-            peer.next_deadline(),
+            peer.next_deadline(&sessions),
             Some(Instant(0)),
             "persistent keepalive is due immediately after keys are zeroed"
         );
@@ -356,29 +437,34 @@ mod tests {
         let mut crypto = SoftwareCrypto;
         let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
         let mut peer = new_peer(&mut crypto, &mut allowed, None);
+        let mut slots = [None, None, None, None];
+        let mut sessions = new_pool(&mut slots);
 
-        peer.install_responder_session(session(1, 2, t(100), false));
-        peer.confirm_next_session();
-        peer.previous = Some(session(3, 4, t(100), false));
-        peer.next = Some(session(5, 6, t(100), false));
+        assert!(peer.install_responder_session(&mut sessions, session(1, 2, t(100), false)));
+        peer.confirm_next_session(&mut sessions);
+        peer.previous = Some(sessions.alloc(session(3, 4, t(100), false)).unwrap());
+        peer.next = Some(sessions.alloc(session(5, 6, t(100), false)).unwrap());
 
         let expiry = t(100).saturating_add(REJECT_AFTER_TIME);
-        assert_eq!(peer.next_deadline(), Some(expiry));
+        assert_eq!(peer.next_deadline(&sessions), Some(expiry));
 
         assert_eq!(
-            peer.poll_timers(t(100).saturating_add(Duration(REJECT_AFTER_TIME.0 - 1))),
+            peer.poll_timers(
+                &mut sessions,
+                t(100).saturating_add(Duration(REJECT_AFTER_TIME.0 - 1))
+            ),
             None
         );
         assert!(peer.previous.is_some());
         assert!(peer.next.is_some());
 
-        assert_eq!(peer.poll_timers(expiry), None);
+        assert_eq!(peer.poll_timers(&mut sessions, expiry), None);
         assert!(peer.previous.is_none());
         assert!(peer.next.is_none());
-        assert!(!peer.owns_index(3));
-        assert!(!peer.owns_index(5));
+        assert!(!peer.owns_index(&sessions, 3));
+        assert!(!peer.owns_index(&sessions, 5));
         assert_eq!(
-            peer.next_deadline(),
+            peer.next_deadline(&sessions),
             Some(t(100).saturating_add(Duration(REJECT_AFTER_TIME.0 * 3)))
         );
     }
@@ -388,8 +474,10 @@ mod tests {
         let mut crypto = SoftwareCrypto;
         let mut allowed = [AllowedIp::v4(Ipv4Addr::UNSPECIFIED, 0)];
         let mut peer = new_peer(&mut crypto, &mut allowed, None);
+        let mut slots = [None, None, None, None];
+        let mut sessions = new_pool(&mut slots);
 
-        peer.next = Some(session(1, 2, t(50), false));
-        assert_eq!(peer.next_deadline(), Some(t(50).saturating_add(REJECT_AFTER_TIME)));
+        peer.next = Some(sessions.alloc(session(1, 2, t(50), false)).unwrap());
+        assert_eq!(peer.next_deadline(&sessions), Some(t(50).saturating_add(REJECT_AFTER_TIME)));
     }
 }

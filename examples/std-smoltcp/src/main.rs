@@ -112,7 +112,12 @@ impl Node {
             persistent_keepalive: None,
         });
 
-        let tunnel = Tunnel::new(SoftwareCrypto, secret, ManagedSlice::Owned(vec![peer]));
+        let tunnel = Tunnel::new(
+            SoftwareCrypto,
+            secret,
+            ManagedSlice::Owned(vec![peer]),
+            ManagedSlice::Owned(vec![None, None, None]),
+        );
         let mut device = WgDevice::new(tunnel);
 
         let epoch = StdInstant::now();
@@ -256,8 +261,8 @@ fn run_loopback() {
     for _ in 0..20 {
         server.step();
         client.step();
-        if client.device.tunnel().peers()[0].has_active_session(client.now())
-            && server.device.tunnel().peers()[0].has_active_session(server.now())
+        if client.device.tunnel().has_active_session(0, client.now())
+            && server.device.tunnel().has_active_session(0, server.now())
         {
             break;
         }
@@ -351,7 +356,7 @@ fn run_client(peer_addr: SocketAddr, local_priv: [u8; 32], peer_pub: [u8; 32]) {
     let mut sent = false;
     loop {
         node.step();
-        if !sent && node.device.tunnel().peers()[0].has_active_session(node.now()) {
+        if !sent && node.device.tunnel().has_active_session(0, node.now()) {
             let sock = node.sockets.get_mut::<udp::Socket>(node.udp_handle);
             let _ = sock.send_slice(
                 b"ping from std-smoltcp",

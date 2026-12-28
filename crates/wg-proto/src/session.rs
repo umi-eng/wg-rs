@@ -15,6 +15,8 @@ use crate::wire::TransportHeader;
 use crate::wire::WireError;
 use crate::wire::padded_len;
 use crate::wire::transport_packet_len;
+use core::num::NonZeroU16;
+use managed::ManagedSlice;
 use zerocopy::byteorder::little_endian::U32;
 use zerocopy::byteorder::little_endian::U64;
 use zeroize::Zeroize;
@@ -93,6 +95,63 @@ impl<const REPLAY_WORDS: usize> Drop for Session<REPLAY_WORDS> {
     fn drop(&mut self) {
         self.send_key.zeroize();
         self.recv_key.zeroize();
+    }
+}
+
+/// Handle to a session slot owned by a [`SessionPool`].
+///
+/// The handle is a small `NonZeroU16` so `Option<SessionSlot>` stays two bytes.
+/// Only the pool can mint or free a slot, which prevents accidentally passing a
+/// raw index from one pool to another.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct SessionSlot(NonZeroU16);
+
+impl SessionSlot {
+    fn from_index(idx: usize) -> Option<Self> {
+        let idx = u16::try_from(idx).ok()?;
+        NonZeroU16::new(idx.checked_add(1)?).map(Self)
+    }
+
+    fn index(self) -> usize {
+        (self.0.get() - 1) as usize
+    }
+}
+
+/// Shared pool of active sessions, indexed by small slot numbers stored in [`crate::peer::Peer`].
+pub(crate) struct SessionPool<'a, const REPLAY_WORDS: usize> {
+    slots: ManagedSlice<'a, Option<Session<REPLAY_WORDS>>>,
+}
+
+impl<'a, const REPLAY_WORDS: usize> SessionPool<'a, REPLAY_WORDS> {
+    pub(crate) fn new(slots: ManagedSlice<'a, Option<Session<REPLAY_WORDS>>>) -> Self {
+        Self { slots }
+    }
+
+    /// Stores `session` in the first free slot and returns a handle to it.
+    pub(crate) fn alloc(&mut self, session: Session<REPLAY_WORDS>) -> Option<SessionSlot> {
+        for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if slot.is_none() {
+                let handle = SessionSlot::from_index(idx)?;
+                *slot = Some(session);
+                return Some(handle);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn get(&self, slot: SessionSlot) -> Option<&Session<REPLAY_WORDS>> {
+        self.slots.get(slot.index()).and_then(Option::as_ref)
+    }
+
+    pub(crate) fn get_mut(&mut self, slot: SessionSlot) -> Option<&mut Session<REPLAY_WORDS>> {
+        self.slots.get_mut(slot.index()).and_then(Option::as_mut)
+    }
+
+    /// Drops the session in `slot`, zeroizing its keys.
+    pub(crate) fn free(&mut self, slot: SessionSlot) {
+        if let Some(entry) = self.slots.get_mut(slot.index()) {
+            *entry = None;
+        }
     }
 }
 
