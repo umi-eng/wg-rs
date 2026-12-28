@@ -15,6 +15,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Updated tests for the `wg-proto` `Peer::new` API change.
 - `take_tx_error` and `take_handshake_needed` now return queued entries instead of only the last one.
 - `Device::receive` refuses ingress while a TX packet is staged.
 - `TxToken::consume` panics if the packet exceeds the staging buffer instead of dropping it.

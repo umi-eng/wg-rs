@@ -14,6 +14,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `SystemRandom` behind the `std` feature.
 - `defmt` feature forwarding to `wg-proto/defmt`.
 
+### Changed
+
+- Updated tests and documentation for the `wg-proto` `Peer::new` API change.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added
